@@ -3,15 +3,20 @@
 package main
 
 import (
+	"embed"
+	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -25,13 +30,24 @@ var (
 	GistID           = ""
 )
 
+//go:embed embedded_sounds/*.wav
+var embeddedSounds embed.FS
+
 type DonateEvent struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Amount     string `json:"amount"`
 	Message    string `json:"message"`
+	SoundKey   string `json:"soundKey"`
 	AudioURL   string `json:"audioUrl"`
 	DurationMs int    `json:"durationMs"`
+}
+
+type AppConfig struct {
+	ScalePercent   int    `json:"scalePercent"`   // 60..160
+	OpacityPercent int    `json:"opacityPercent"` // 25..100
+	VolumePercent  int    `json:"volumePercent"`  // 0..100
+	Position       string `json:"position"`       // top-center, top-left, top-right, bottom-center
 }
 
 const (
@@ -44,6 +60,7 @@ const (
 	WS_EX_NOACTIVATE  = 0x08000000
 
 	LWA_COLORKEY = 0x00000001
+	LWA_ALPHA    = 0x00000002
 
 	SW_HIDE           = 0
 	SW_SHOWNOACTIVATE = 4
@@ -55,19 +72,26 @@ const (
 	WM_APP_HIDE = WM_APP + 2
 
 	SM_CXSCREEN = 0
+	SM_CYSCREEN = 1
 
-	TRANSPARENT = 1
-	DT_CENTER   = 0x00000001
+	TRANSPARENT  = 1
+	DT_CENTER    = 0x00000001
 	DT_WORDBREAK = 0x00000010
-	DT_NOPREFIX = 0x00000800
+	DT_NOPREFIX  = 0x00000800
 
-	FW_BOLD = 700
-	FW_NORMAL = 400
+	FW_BOLD         = 700
+	FW_NORMAL       = 400
 	DEFAULT_CHARSET = 1
 
+	SND_SYNC      = 0x0000
 	SND_ASYNC     = 0x0001
 	SND_NODEFAULT = 0x0002
+	SND_MEMORY    = 0x0004
 	SND_FILENAME  = 0x00020000
+
+	colorKey = 0x00010101
+	baseWinW = 640
+	baseWinH = 190
 )
 
 var (
@@ -76,24 +100,24 @@ var (
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	winmm    = syscall.NewLazyDLL("winmm.dll")
 
-	procGetSystemMetrics         = user32.NewProc("GetSystemMetrics")
-	procRegisterClassExW         = user32.NewProc("RegisterClassExW")
-	procCreateWindowExW          = user32.NewProc("CreateWindowExW")
-	procDefWindowProcW           = user32.NewProc("DefWindowProcW")
-	procShowWindow               = user32.NewProc("ShowWindow")
-	procSetWindowPos             = user32.NewProc("SetWindowPos")
-	procUpdateWindow             = user32.NewProc("UpdateWindow")
-	procInvalidateRect           = user32.NewProc("InvalidateRect")
-	procFillRect                 = user32.NewProc("FillRect")
-	procSetLayeredWindowAttrs    = user32.NewProc("SetLayeredWindowAttributes")
-	procBeginPaint               = user32.NewProc("BeginPaint")
-	procEndPaint                 = user32.NewProc("EndPaint")
-	procGetMessageW              = user32.NewProc("GetMessageW")
-	procTranslateMessage         = user32.NewProc("TranslateMessage")
-	procDispatchMessageW         = user32.NewProc("DispatchMessageW")
-	procPostMessageW             = user32.NewProc("PostMessageW")
-	procPostQuitMessage          = user32.NewProc("PostQuitMessage")
-	procDrawTextW                = user32.NewProc("DrawTextW")
+	procGetSystemMetrics      = user32.NewProc("GetSystemMetrics")
+	procRegisterClassExW      = user32.NewProc("RegisterClassExW")
+	procCreateWindowExW       = user32.NewProc("CreateWindowExW")
+	procDefWindowProcW        = user32.NewProc("DefWindowProcW")
+	procShowWindow            = user32.NewProc("ShowWindow")
+	procSetWindowPos          = user32.NewProc("SetWindowPos")
+	procUpdateWindow          = user32.NewProc("UpdateWindow")
+	procInvalidateRect        = user32.NewProc("InvalidateRect")
+	procFillRect              = user32.NewProc("FillRect")
+	procSetLayeredWindowAttrs = user32.NewProc("SetLayeredWindowAttributes")
+	procBeginPaint            = user32.NewProc("BeginPaint")
+	procEndPaint              = user32.NewProc("EndPaint")
+	procGetMessageW           = user32.NewProc("GetMessageW")
+	procTranslateMessage      = user32.NewProc("TranslateMessage")
+	procDispatchMessageW      = user32.NewProc("DispatchMessageW")
+	procPostMessageW          = user32.NewProc("PostMessageW")
+	procPostQuitMessage       = user32.NewProc("PostQuitMessage")
+	procDrawTextW             = user32.NewProc("DrawTextW")
 
 	procCreateSolidBrush = gdi32.NewProc("CreateSolidBrush")
 	procCreatePen        = gdi32.NewProc("CreatePen")
@@ -108,6 +132,7 @@ var (
 	procCreateMutexW     = kernel32.NewProc("CreateMutexW")
 	procGetLastError     = kernel32.NewProc("GetLastError")
 	procPlaySoundW       = winmm.NewProc("PlaySoundW")
+	procMciSendStringW   = winmm.NewProc("mciSendStringW")
 )
 
 type WNDCLASSEXW struct {
@@ -151,19 +176,148 @@ type PAINTSTRUCT struct {
 	RgbReserved [32]byte
 }
 
-const (
-	winW = 640
-	winH = 190
-	// Color key: RGB(1, 1, 1) -> 0x00010101
-	colorKey = 0x00010101
-)
-
 var (
 	stateMu    sync.Mutex
 	curHeader  string
 	curMessage string
 	mainHwnd   uintptr
+
+	cfgMu  sync.RWMutex
+	appCfg = AppConfig{
+		ScalePercent:   100,
+		OpacityPercent: 95,
+		VolumePercent:  100,
+		Position:       "top-center",
+	}
+
+	statusMu      sync.RWMutex
+	connConnected bool
+	connServerURL string
+	recentLogs    []string
 )
+
+type uiLogWriter struct{}
+
+func (uiLogWriter) Write(p []byte) (int, error) {
+	line := strings.TrimSpace(string(p))
+	if line != "" {
+		statusMu.Lock()
+		recentLogs = append(recentLogs, line)
+		if len(recentLogs) > 80 {
+			recentLogs = recentLogs[len(recentLogs)-80:]
+		}
+		statusMu.Unlock()
+	}
+	return len(p), nil
+}
+
+func exeDir() string {
+	exePath, _ := os.Executable()
+	return filepath.Dir(exePath)
+}
+
+func loadConfig() {
+	path := filepath.Join(exeDir(), "config.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var loaded AppConfig
+	if err := json.Unmarshal(data, &loaded); err != nil {
+		return
+	}
+	cfgMu.Lock()
+	if loaded.ScalePercent >= 60 && loaded.ScalePercent <= 160 {
+		appCfg.ScalePercent = loaded.ScalePercent
+	}
+	if loaded.OpacityPercent >= 25 && loaded.OpacityPercent <= 100 {
+		appCfg.OpacityPercent = loaded.OpacityPercent
+	}
+	if loaded.VolumePercent >= 0 && loaded.VolumePercent <= 100 {
+		appCfg.VolumePercent = loaded.VolumePercent
+	}
+	if loaded.Position != "" {
+		appCfg.Position = loaded.Position
+	}
+	cfgMu.Unlock()
+}
+
+func saveConfig(c AppConfig) {
+	if c.ScalePercent < 60 {
+		c.ScalePercent = 60
+	} else if c.ScalePercent > 160 {
+		c.ScalePercent = 160
+	}
+	if c.OpacityPercent < 25 {
+		c.OpacityPercent = 25
+	} else if c.OpacityPercent > 100 {
+		c.OpacityPercent = 100
+	}
+	if c.VolumePercent < 0 {
+		c.VolumePercent = 0
+	} else if c.VolumePercent > 100 {
+		c.VolumePercent = 100
+	}
+	if c.Position == "" {
+		c.Position = "top-center"
+	}
+
+	cfgMu.Lock()
+	appCfg = c
+	cfgMu.Unlock()
+
+	data, _ := json.MarshalIndent(c, "", "  ")
+	_ = os.WriteFile(filepath.Join(exeDir(), "config.json"), data, 0644)
+}
+
+func getConfig() AppConfig {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+	return appCfg
+}
+
+func scaledDims(c AppConfig) (int32, int32) {
+	w := int32(baseWinW * c.ScalePercent / 100)
+	h := int32(baseWinH * c.ScalePercent / 100)
+	return w, h
+}
+
+func calcWindowPos(c AppConfig, w, h int32) (int32, int32) {
+	sw, _, _ := procGetSystemMetrics.Call(SM_CXSCREEN)
+	sh, _, _ := procGetSystemMetrics.Call(SM_CYSCREEN)
+	screenW := int32(sw)
+	screenH := int32(sh)
+	margin := int32(28)
+
+	switch c.Position {
+	case "top-left":
+		return margin, margin
+	case "top-right":
+		return screenW - w - margin, margin
+	case "bottom-center":
+		return (screenW - w) / 2, screenH - h - 64
+	default: // top-center
+		return (screenW - w) / 2, margin
+	}
+}
+
+func applyWindowGeometry(hwnd uintptr, show bool) {
+	c := getConfig()
+	w, h := scaledDims(c)
+	x, y := calcWindowPos(c, w, h)
+
+	alpha := byte(c.OpacityPercent * 255 / 100)
+	procSetLayeredWindowAttrs.Call(hwnd, colorKey, uintptr(alpha), LWA_COLORKEY|LWA_ALPHA)
+
+	flags := uintptr(0x0010) // SWP_NOACTIVATE
+	if show {
+		flags |= 0x0040 // SWP_SHOWWINDOW
+	} else {
+		flags |= 0x0080 // SWP_HIDEWINDOW
+	}
+	// HWND_TOPMOST = ^uintptr(0)
+	procSetWindowPos.Call(hwnd, ^uintptr(0), uintptr(x), uintptr(y), uintptr(w), uintptr(h), flags)
+}
 
 func utf16Ptr(s string) *uint16 {
 	p, _ := syscall.UTF16PtrFromString(s)
@@ -173,9 +327,8 @@ func utf16Ptr(s string) *uint16 {
 func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
 	case WM_APP_SHOW:
+		applyWindowGeometry(hwnd, true)
 		procInvalidateRect.Call(hwnd, 0, 1)
-		// HWND_TOPMOST = ^uintptr(0) (-1), SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW = 0x0053
-		procSetWindowPos.Call(hwnd, ^uintptr(0), 0, 0, 0, 0, 0x0053)
 		procShowWindow.Call(hwnd, SW_SHOWNOACTIVATE)
 		procUpdateWindow.Call(hwnd)
 		return 0
@@ -186,17 +339,27 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		var ps PAINTSTRUCT
 		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 
+		c := getConfig()
+		w, h := scaledDims(c)
+		scale := float64(c.ScalePercent) / 100.0
+
 		// Fill entire window with transparent colorkey
 		bgBrush, _, _ := procCreateSolidBrush.Call(colorKey)
-		fullRect := RECT{Left: 0, Top: 0, Right: winW, Bottom: winH}
+		fullRect := RECT{Left: 0, Top: 0, Right: w, Bottom: h}
 		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&fullRect)), bgBrush)
 
-		// Draw dark card with gold border: BGR(30, 20, 20) = 0x001E1414, gold = BGR(102, 209, 255) = 0x0066D1FF
+		// Draw dark card with gold border
 		cardBrush, _, _ := procCreateSolidBrush.Call(0x001E1414)
-		goldPen, _, _ := procCreatePen.Call(0 /* PS_SOLID */, 3, 0x0066D1FF)
+		penW := int32(3 * scale)
+		if penW < 2 {
+			penW = 2
+		}
+		goldPen, _, _ := procCreatePen.Call(0, uintptr(penW), 0x0066D1FF)
 		oldBrush, _, _ := procSelectObject.Call(hdc, cardBrush)
 		oldPen, _, _ := procSelectObject.Call(hdc, goldPen)
-		procRoundRect.Call(hdc, 6, 6, winW-6, winH-6, 22, 22)
+		pad := int32(6 * scale)
+		rad := int32(22 * scale)
+		procRoundRect.Call(hdc, uintptr(pad), uintptr(pad), uintptr(w-pad), uintptr(h-pad), uintptr(rad), uintptr(rad))
 
 		procSetBkMode.Call(hdc, TRANSPARENT)
 
@@ -205,14 +368,19 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		body := curMessage
 		stateMu.Unlock()
 
-		// Header font (gold)
+		hdrSize := int32(28 * scale)
 		hdrFont, _, _ := procCreateFontW.Call(
-			28, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0,
+			uintptr(hdrSize), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0,
 			uintptr(unsafe.Pointer(utf16Ptr("Segoe UI"))),
 		)
 		oldFont, _, _ := procSelectObject.Call(hdc, hdrFont)
-		procSetTextColor.Call(hdc, 0x0066D1FF) // Gold
-		hdrRect := RECT{Left: 24, Top: 22, Right: winW - 24, Bottom: 62}
+		procSetTextColor.Call(hdc, 0x0066D1FF)
+		hdrRect := RECT{
+			Left:   int32(24 * scale),
+			Top:    int32(22 * scale),
+			Right:  w - int32(24*scale),
+			Bottom: int32(62 * scale),
+		}
 		hdrUTF16 := syscall.StringToUTF16(hdr)
 		procDrawTextW.Call(
 			hdc,
@@ -222,14 +390,19 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			DT_CENTER|DT_NOPREFIX,
 		)
 
-		// Message font (white)
+		msgSize := int32(22 * scale)
 		msgFont, _, _ := procCreateFontW.Call(
-			22, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0,
+			uintptr(msgSize), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0,
 			uintptr(unsafe.Pointer(utf16Ptr("Segoe UI"))),
 		)
 		procSelectObject.Call(hdc, msgFont)
-		procSetTextColor.Call(hdc, 0x00FFFFFF) // White
-		msgRect := RECT{Left: 28, Top: 68, Right: winW - 28, Bottom: winH - 20}
+		procSetTextColor.Call(hdc, 0x00FFFFFF)
+		msgRect := RECT{
+			Left:   int32(28 * scale),
+			Top:    int32(68 * scale),
+			Right:  w - int32(28*scale),
+			Bottom: h - int32(20*scale),
+		}
 		msgUTF16 := syscall.StringToUTF16(body)
 		procDrawTextW.Call(
 			hdc,
@@ -239,7 +412,6 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			DT_CENTER|DT_WORDBREAK|DT_NOPREFIX,
 		)
 
-		// Cleanup GDI objects
 		procSelectObject.Call(hdc, oldFont)
 		procSelectObject.Call(hdc, oldBrush)
 		procSelectObject.Call(hdc, oldPen)
@@ -270,10 +442,8 @@ func resolveServerURL(flagServer string, forceRefresh bool) string {
 		return strings.TrimRight(flagServer, "/")
 	}
 
-	exePath, _ := os.Executable()
-	exeDir := filepath.Dir(exePath)
-
-	if data, err := os.ReadFile(filepath.Join(exeDir, "server.txt")); err == nil {
+	dir := exeDir()
+	if data, err := os.ReadFile(filepath.Join(dir, "server.txt")); err == nil {
 		s := strings.TrimSpace(string(data))
 		if s != "" {
 			return strings.TrimRight(s, "/")
@@ -282,7 +452,7 @@ func resolveServerURL(flagServer string, forceRefresh bool) string {
 
 	gist := GistID
 	if gist == "" {
-		if data, err := os.ReadFile(filepath.Join(exeDir, "gist.txt")); err == nil {
+		if data, err := os.ReadFile(filepath.Join(dir, "gist.txt")); err == nil {
 			gist = strings.TrimSpace(string(data))
 		}
 	}
@@ -319,7 +489,6 @@ func resolveServerURL(flagServer string, forceRefresh bool) string {
 func fetchServerFromGist(gistID string) (string, error) {
 	client := &http.Client{Timeout: 8 * time.Second}
 
-	// 1. Try GitHub API first (instant updates, no CDN cache)
 	req, _ := http.NewRequest("GET", "https://api.github.com/gists/"+gistID, nil)
 	req.Header.Set("User-Agent", "DonateOverlay")
 	if resp, err := client.Do(req); err == nil {
@@ -345,7 +514,6 @@ func fetchServerFromGist(gistID string) (string, error) {
 		}
 	}
 
-	// 2. Fallback to raw CDN URL (no 60/hr rate limit)
 	rawURL := fmt.Sprintf("https://gist.githubusercontent.com/yjamba/%s/raw/server.json?t=%d", gistID, time.Now().Unix())
 	resp2, err := client.Get(rawURL)
 	if err != nil {
@@ -396,12 +564,117 @@ func downloadAudio(baseURL, audioPath, id string) (string, error) {
 	return tmpPath, nil
 }
 
-func playWavAsync(path string) {
-	if path == "" {
+// scaleWavPCM scales 16-bit PCM WAV data by volumePercent (0..100).
+func scaleWavPCM(data []byte, volumePercent int) []byte {
+	if volumePercent >= 100 {
+		return data
+	}
+	out := make([]byte, len(data))
+	copy(out, data)
+	if len(out) <= 44 {
+		return out
+	}
+	if volumePercent <= 0 {
+		for i := 44; i < len(out); i++ {
+			out[i] = 0
+		}
+		return out
+	}
+	factor := float64(volumePercent) / 100.0
+	for i := 44; i+1 < len(out); i += 2 {
+		s := int16(binary.LittleEndian.Uint16(out[i : i+2]))
+		scaled := int32(float64(s) * factor)
+		if scaled > 32767 {
+			scaled = 32767
+		} else if scaled < -32768 {
+			scaled = -32768
+		}
+		binary.LittleEndian.PutUint16(out[i:i+2], uint16(int16(scaled)))
+	}
+	return out
+}
+
+func playMemoryWavSync(data []byte, volumePercent int) {
+	if len(data) == 0 || volumePercent <= 0 {
 		return
 	}
-	p := utf16Ptr(path)
-	procPlaySoundW.Call(uintptr(unsafe.Pointer(p)), 0, SND_FILENAME|SND_ASYNC|SND_NODEFAULT)
+	scaled := scaleWavPCM(data, volumePercent)
+	procPlaySoundW.Call(uintptr(unsafe.Pointer(&scaled[0])), 0, SND_MEMORY|SND_SYNC|SND_NODEFAULT)
+}
+
+func playWavFileSync(path string, volumePercent int) {
+	if path == "" || volumePercent <= 0 {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	playMemoryWavSync(data, volumePercent)
+}
+
+func mciExec(cmd string) uintptr {
+	ret, _, _ := procMciSendStringW.Call(uintptr(unsafe.Pointer(utf16Ptr(cmd))), 0, 0, 0)
+	return ret
+}
+
+func playCustomFileSync(path string, volumePercent int) bool {
+	if volumePercent <= 0 {
+		return true
+	}
+	if mciExec(fmt.Sprintf(`open "%s" type mpegvideo alias customalert`, path)) != 0 {
+		return false
+	}
+	mciExec(fmt.Sprintf(`setaudio customalert volume to %d`, volumePercent*10))
+	mciExec(`play customalert wait`)
+	mciExec(`close customalert`)
+	return true
+}
+
+func findCustomSoundPath(soundKey string) string {
+	soundsDir := filepath.Join(exeDir(), "sounds")
+
+	names := []string{soundKey}
+	switch soundKey {
+	case "worms_start":
+		names = append(names, "1000")
+	case "worms_thanks":
+		names = append(names, "5000")
+	case "artas":
+		names = append(names, "10000")
+	}
+
+	exts := []string{".mp3", ".wav", ".aac", ".wma"}
+	for _, n := range names {
+		for _, ext := range exts {
+			p := filepath.Join(soundsDir, n+ext)
+			if _, err := os.Stat(p); err == nil {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+func playAlertSoundSync(soundKey string, volumePercent int) {
+	if soundKey == "" || soundKey == "none" || volumePercent <= 0 {
+		return
+	}
+	if customPath := findCustomSoundPath(soundKey); customPath != "" {
+		if playCustomFileSync(customPath, volumePercent) {
+			return
+		}
+	}
+	embeddedMap := map[string]string{
+		"worms_start":  "embedded_sounds/worms_start.wav",
+		"worms_thanks": "embedded_sounds/worms_thanks.wav",
+		"artas":        "embedded_sounds/artas.wav",
+	}
+	if embPath, ok := embeddedMap[soundKey]; ok {
+		if data, err := embeddedSounds.ReadFile(embPath); err == nil {
+			playMemoryWavSync(data, volumePercent)
+		}
+	}
 }
 
 func stopWav() {
@@ -409,7 +682,6 @@ func stopWav() {
 }
 
 func workerLoop(flagServer string, queue chan DonateEvent) {
-	// Background player goroutine
 	go func() {
 		for ev := range queue {
 			baseURL := resolveServerURL(flagServer, false)
@@ -423,18 +695,21 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			curMessage = ev.Message
 			stateMu.Unlock()
 
+			vol := getConfig().VolumePercent
+			startTime := time.Now()
 			if mainHwnd != 0 {
 				procPostMessageW.Call(mainHwnd, WM_APP_SHOW, 0, 0)
 			}
+
+			playAlertSoundSync(ev.SoundKey, vol)
 			if wavPath != "" {
-				playWavAsync(wavPath)
+				playWavFileSync(wavPath, vol)
 			}
 
-			dur := time.Duration(ev.DurationMs) * time.Millisecond
-			if dur < 5*time.Second {
-				dur = 6 * time.Second
+			elapsed := time.Since(startTime)
+			if elapsed < 5*time.Second {
+				time.Sleep(5*time.Second - elapsed)
 			}
-			time.Sleep(dur)
 
 			if mainHwnd != 0 {
 				procPostMessageW.Call(mainHwnd, WM_APP_HIDE, 0, 0)
@@ -446,7 +721,6 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 		}
 	}()
 
-	// Long-polling loop (reliable without SSE buffering)
 	var lastSeq int64 = -1
 	client := &http.Client{Timeout: 30 * time.Second}
 	connectedURL := ""
@@ -471,6 +745,10 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			log.Printf("Connection error (%s): %v", baseURL, err)
 			connectedURL = ""
 			forceRefresh = true
+			statusMu.Lock()
+			connConnected = false
+			connServerURL = baseURL
+			statusMu.Unlock()
 			time.Sleep(3 * time.Second)
 			continue
 		}
@@ -480,6 +758,10 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			resp.Body.Close()
 			connectedURL = ""
 			forceRefresh = true
+			statusMu.Lock()
+			connConnected = false
+			connServerURL = baseURL
+			statusMu.Unlock()
 			time.Sleep(3 * time.Second)
 			continue
 		}
@@ -494,6 +776,9 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			log.Printf("Decode error: %v", err)
 			connectedURL = ""
 			forceRefresh = true
+			statusMu.Lock()
+			connConnected = false
+			statusMu.Unlock()
 			time.Sleep(3 * time.Second)
 			continue
 		}
@@ -502,6 +787,10 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			log.Printf("✅ Подключено к %s! Жду донаты...", baseURL)
 			connectedURL = baseURL
 		}
+		statusMu.Lock()
+		connConnected = true
+		connServerURL = baseURL
+		statusMu.Unlock()
 
 		if payload.Seq > lastSeq {
 			lastSeq = payload.Seq
@@ -513,29 +802,196 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 	}
 }
 
+func startLocalUI(queue chan DonateEvent) {
+	ln, err := net.Listen("tcp", "127.0.0.1:17321")
+	if err != nil {
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			log.Printf("Local UI failed: %v", err)
+			return
+		}
+	}
+	uiURL := "http://" + ln.Addr().String()
+	log.Printf("⚙️  Панель настроек: %s", uiURL)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, settingsPageHTML)
+	})
+
+	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
+		statusMu.RLock()
+		connected := connConnected
+		srvURL := connServerURL
+		logsCopy := append([]string(nil), recentLogs...)
+		statusMu.RUnlock()
+
+		custom := map[string]string{}
+		for _, tier := range []string{"1000", "5000", "10000"} {
+			key := map[string]string{"1000": "worms_start", "5000": "worms_thanks", "10000": "artas"}[tier]
+			if p := findCustomSoundPath(key); p != "" {
+				custom[tier] = filepath.Base(p)
+			}
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"connected":    connected,
+			"serverUrl":    srvURL,
+			"config":       getConfig(),
+			"customSounds": custom,
+			"logs":         logsCopy,
+		})
+	})
+
+	mux.HandleFunc("/api/config", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var c AppConfig
+		if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		saveConfig(c)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+
+	mux.HandleFunc("/api/test", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		tier := r.URL.Query().Get("tier")
+		soundKey := "worms_start"
+		amt := "1000"
+		switch tier {
+		case "5000":
+			soundKey = "worms_thanks"
+			amt = "5000"
+		case "10000":
+			soundKey = "artas"
+			amt = "10000"
+		}
+		queue <- DonateEvent{
+			ID:         "test_" + strconv.FormatInt(time.Now().UnixNano(), 36),
+			Name:       "Тестовый донат",
+			Amount:     amt,
+			Message:    "Проверка размера, прозрачности и громкости баннера!",
+			SoundKey:   soundKey,
+			DurationMs: 5000,
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+
+	mux.HandleFunc("/api/upload-sound", func(w http.ResponseWriter, r *http.Request) {
+		tier := r.URL.Query().Get("tier")
+		if tier != "1000" && tier != "5000" && tier != "10000" {
+			http.Error(w, "Invalid tier", http.StatusBadRequest)
+			return
+		}
+		soundsDir := filepath.Join(exeDir(), "sounds")
+		_ = os.MkdirAll(soundsDir, 0755)
+
+		// Remove existing custom files for this tier
+		for _, ext := range []string{".mp3", ".wav", ".aac", ".wma"} {
+			_ = os.Remove(filepath.Join(soundsDir, tier+ext))
+		}
+
+		if r.Method == http.MethodDelete {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"ok":true}`)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		if err := r.ParseMultipartForm(20 << 20); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+
+		ext := strings.ToLower(filepath.Ext(header.Filename))
+		if ext != ".mp3" && ext != ".wav" && ext != ".aac" && ext != ".wma" {
+			http.Error(w, "Поддерживаются только .mp3, .wav, .aac, .wma", http.StatusBadRequest)
+			return
+		}
+		dstPath := filepath.Join(soundsDir, tier+ext)
+		dst, err := os.Create(dstPath)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer dst.Close()
+		if _, err := io.Copy(dst, file); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		log.Printf("🎵 Загружен свой звук для %s: %s", tier, header.Filename)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+
+	go func() {
+		_ = http.Serve(ln, mux)
+	}()
+
+	// Open settings UI in Edge app mode (or fallback to default browser)
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		if err := exec.Command("cmd", "/C", "start", "", "msedge", "--app="+uiURL).Start(); err != nil {
+			_ = exec.Command("cmd", "/C", "start", "", uiURL).Start()
+		}
+	}()
+}
+
 func main() {
 	runtime.LockOSThread()
 
 	flagServer := flag.String("server", "", "Override server URL")
 	flag.Parse()
 
-	// Single instance check
 	procCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(utf16Ptr("DonateOverlaySingleInstanceMutex"))))
-	if lastErr, _, _ := procGetLastError.Call(); lastErr == 183 /* ERROR_ALREADY_EXISTS */ {
-		fmt.Println("DonateOverlay уже запущен! Закрой старое окно в диспетчере задач или используй его.")
-		time.Sleep(3 * time.Second)
+	if lastErr, _, _ := procGetLastError.Call(); lastErr == 183 {
+		fmt.Println("DonateOverlay уже запущен! Открой http://127.0.0.1:17321 для настроек.")
+		_ = exec.Command("cmd", "/C", "start", "", "http://127.0.0.1:17321").Start()
+		time.Sleep(2 * time.Second)
 		return
 	}
 
-	// Log to both console and temp file
+	loadConfig()
+
 	logFile, err := os.OpenFile(filepath.Join(os.TempDir(), "DonateOverlay.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err == nil {
-		log.SetOutput(io.MultiWriter(os.Stdout, logFile))
+		log.SetOutput(io.MultiWriter(os.Stdout, logFile, uiLogWriter{}))
 		defer logFile.Close()
+	} else {
+		log.SetOutput(io.MultiWriter(os.Stdout, uiLogWriter{}))
 	}
 
 	log.Println("=== DonateOverlay запускается ===")
 	log.Println("Сверни это окно (НЕ закрывай), чтобы оверлей работал в фоне.")
+
+	soundsDir := filepath.Join(exeDir(), "sounds")
+	if os.MkdirAll(soundsDir, 0755) == nil {
+		readmePath := filepath.Join(soundsDir, "как_заменить_звук.txt")
+		if _, err := os.Stat(readmePath); os.IsNotExist(err) {
+			_ = os.WriteFile(readmePath, []byte("Положи сюда свои .mp3 или .wav файлы с названиями:\r\n1000.mp3  (вместо звука доната от 1000)\r\n5000.mp3  (вместо звука доната от 5000)\r\n10000.mp3 (вместо звука доната от 10000)\r\n"), 0644)
+		}
+	}
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	className := utf16Ptr("DonateOverlayWindowClass")
@@ -548,9 +1004,9 @@ func main() {
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
-	screenW, _, _ := procGetSystemMetrics.Call(SM_CXSCREEN)
-	posX := (int32(screenW) - winW) / 2
-	posY := int32(28)
+	c := getConfig()
+	w, h := scaledDims(c)
+	x, y := calcWindowPos(c, w, h)
 
 	exStyle := uintptr(WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
 	hwnd, _, err := procCreateWindowExW.Call(
@@ -558,7 +1014,7 @@ func main() {
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(utf16Ptr("DonateOverlay"))),
 		WS_POPUP,
-		uintptr(posX), uintptr(posY), winW, winH,
+		uintptr(x), uintptr(y), uintptr(w), uintptr(h),
 		0, 0, hInst, 0,
 	)
 	if hwnd == 0 {
@@ -566,7 +1022,8 @@ func main() {
 	}
 	mainHwnd = hwnd
 
-	procSetLayeredWindowAttrs.Call(hwnd, colorKey, 0, LWA_COLORKEY)
+	alpha := byte(c.OpacityPercent * 255 / 100)
+	procSetLayeredWindowAttrs.Call(hwnd, colorKey, uintptr(alpha), LWA_COLORKEY|LWA_ALPHA)
 	procShowWindow.Call(hwnd, SW_HIDE)
 
 	queue := make(chan DonateEvent, 32)
@@ -578,6 +1035,7 @@ func main() {
 		DurationMs: 3500,
 	}
 	go workerLoop(*flagServer, queue)
+	startLocalUI(queue)
 
 	var msg MSG
 	for {
@@ -589,3 +1047,185 @@ func main() {
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
 	}
 }
+
+const settingsPageHTML = `<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DonateOverlay — Настройки</title>
+<style>
+  * { box-sizing: border-box; font-family: "Segoe UI", system-ui, sans-serif; }
+  body { margin: 0; background: #0e0e14; color: #f5f5f7; padding: 18px; }
+  .wrap { max-width: 680px; margin: 0 auto; }
+  .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  .title { font-size: 20px; font-weight: 700; color: #ffd166; }
+  .badge { padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; background: #232334; }
+  .badge.ok { background: rgba(74, 222, 128, 0.15); color: #4ade80; border: 1px solid rgba(74,222,128,.4); }
+  .badge.err { background: rgba(248, 113, 113, 0.15); color: #f87171; border: 1px solid rgba(248,113,113,.4); }
+  .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+  .tab { flex: 1; padding: 10px; border: 1px solid #2b2b3d; background: #181824; color: #a8a8be; border-radius: 10px; cursor: pointer; font-weight: 600; }
+  .tab.active { background: #252538; color: #ffd166; border-color: #ffd166; }
+  .panel { display: none; background: #181824; border: 1px solid #2b2b3d; border-radius: 14px; padding: 18px; }
+  .panel.active { display: block; }
+  .row { margin-bottom: 16px; }
+  .row label { display: flex; justify-content: space-between; font-size: 14px; color: #d0d0e0; margin-bottom: 6px; }
+  .row label span { color: #ffd166; font-weight: 700; }
+  input[type="range"] { width: 100%; accent-color: #ffd166; }
+  select { width: 100%; padding: 10px; background: #101018; border: 1px solid #2f2f45; color: #fff; border-radius: 8px; }
+  .btn { padding: 11px 16px; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; background: linear-gradient(135deg, #ffd166, #f77f00); color: #14141e; }
+  .btn.sec { background: #252538; color: #fff; border: 1px solid #35354f; }
+  .btn-row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .sound-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; background: #101018; border: 1px solid #2a2a3c; border-radius: 10px; margin-bottom: 10px; }
+  .sound-info b { color: #ffd166; }
+  .sound-info small { display: block; color: #a8a8be; margin-top: 2px; }
+  pre { background: #101018; border: 1px solid #2a2a3c; border-radius: 10px; padding: 12px; height: 280px; overflow-y: auto; font-size: 12px; color: #cbd5e1; white-space: pre-wrap; margin: 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="title">⚙️ DonateOverlay</div>
+    <div class="badge" id="statusBadge">Проверка...</div>
+  </div>
+  <div class="tabs">
+    <button class="tab active" onclick="showTab('ui', this)">Баннер и звук</button>
+    <button class="tab" onclick="showTab('sounds', this)">Свои звуки</button>
+    <button class="tab" onclick="showTab('logs', this)">Логи</button>
+  </div>
+
+  <div class="panel active" id="tab-ui">
+    <div class="row">
+      <label>Громкость <span id="volVal">100%</span></label>
+      <input type="range" id="vol" min="0" max="100" value="100" oninput="volVal.textContent=this.value+'%'" onchange="saveCfg()">
+    </div>
+    <div class="row">
+      <label>Размер баннера <span id="scaleVal">100%</span></label>
+      <input type="range" id="scale" min="60" max="160" step="5" value="100" oninput="scaleVal.textContent=this.value+'%'" onchange="saveCfg()">
+    </div>
+    <div class="row">
+      <label>Прозрачность баннера <span id="opVal">95%</span></label>
+      <input type="range" id="op" min="25" max="100" step="5" value="95" oninput="opVal.textContent=this.value+'%'" onchange="saveCfg()">
+    </div>
+    <div class="row">
+      <label>Позиция на экране</label>
+      <select id="pos" onchange="saveCfg()">
+        <option value="top-center">Сверху по центру</option>
+        <option value="top-left">Сверху слева</option>
+        <option value="top-right">Сверху справа</option>
+        <option value="bottom-center">Снизу по центру</option>
+      </select>
+    </div>
+    <div class="btn-row">
+      <button class="btn" onclick="testDonate('1000')">Тест 1000</button>
+      <button class="btn" onclick="testDonate('5000')">Тест 5000</button>
+      <button class="btn" onclick="testDonate('10000')">Тест 10000</button>
+    </div>
+  </div>
+
+  <div class="panel" id="tab-sounds">
+    <div class="sound-card">
+      <div class="sound-info"><b>От 1000</b><small id="lbl-1000">Стандартный (Worms)</small></div>
+      <div class="btn-row">
+        <input type="file" id="file-1000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('1000', this)">
+        <button class="btn sec" onclick="document.getElementById('file-1000').click()">Выбрать файл</button>
+        <button class="btn sec" onclick="resetSound('1000')">Сброс</button>
+      </div>
+    </div>
+    <div class="sound-card">
+      <div class="sound-info"><b>От 5000</b><small id="lbl-5000">Стандартный (Worms)</small></div>
+      <div class="btn-row">
+        <input type="file" id="file-5000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('5000', this)">
+        <button class="btn sec" onclick="document.getElementById('file-5000').click()">Выбрать файл</button>
+        <button class="btn sec" onclick="resetSound('5000')">Сброс</button>
+      </div>
+    </div>
+    <div class="sound-card">
+      <div class="sound-info"><b>От 10000</b><small id="lbl-10000">Стандартный (Артас)</small></div>
+      <div class="btn-row">
+        <input type="file" id="file-10000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('10000', this)">
+        <button class="btn sec" onclick="document.getElementById('file-10000').click()">Выбрать файл</button>
+        <button class="btn sec" onclick="resetSound('10000')">Сброс</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" id="tab-logs">
+    <div style="margin-bottom:8px;font-size:13px;color:#a8a8be;">Сервер: <span id="srvUrl">-</span></div>
+    <pre id="logsBox"></pre>
+  </div>
+</div>
+
+<script>
+let cfgLoaded = false;
+function showTab(id, el) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+  el.classList.add('active');
+  document.getElementById('tab-' + id).classList.add('active');
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/state');
+    const d = await r.json();
+    const b = document.getElementById('statusBadge');
+    b.textContent = d.connected ? '🟢 Подключено' : '🔴 Нет связи';
+    b.className = 'badge ' + (d.connected ? 'ok' : 'err');
+    document.getElementById('srvUrl').textContent = d.serverUrl || '-';
+    if (!cfgLoaded && d.config) {
+      document.getElementById('vol').value = d.config.volumePercent;
+      document.getElementById('volVal').textContent = d.config.volumePercent + '%';
+      document.getElementById('scale').value = d.config.scalePercent;
+      document.getElementById('scaleVal').textContent = d.config.scalePercent + '%';
+      document.getElementById('op').value = d.config.opacityPercent;
+      document.getElementById('opVal').textContent = d.config.opacityPercent + '%';
+      document.getElementById('pos').value = d.config.position || 'top-center';
+      cfgLoaded = true;
+    }
+    const def = {'1000':'Стандартный (Worms)','5000':'Стандартный (Worms)','10000':'Стандартный (Артас)'};
+    for (const t of ['1000','5000','10000']) {
+      document.getElementById('lbl-'+t).textContent = (d.customSounds && d.customSounds[t]) ? ('Свой: ' + d.customSounds[t]) : def[t];
+    }
+    const box = document.getElementById('logsBox');
+    box.textContent = (d.logs || []).join('\n');
+    box.scrollTop = box.scrollHeight;
+  } catch (_) {}
+}
+
+async function saveCfg() {
+  await fetch('/api/config', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      volumePercent: parseInt(document.getElementById('vol').value),
+      scalePercent: parseInt(document.getElementById('scale').value),
+      opacityPercent: parseInt(document.getElementById('op').value),
+      position: document.getElementById('pos').value
+    })
+  });
+}
+
+async function testDonate(tier) {
+  await fetch('/api/test?tier=' + tier, {method: 'POST'});
+}
+
+async function uploadSound(tier, input) {
+  if (!input.files || !input.files[0]) return;
+  const fd = new FormData();
+  fd.append('file', input.files[0]);
+  await fetch('/api/upload-sound?tier=' + tier, {method: 'POST', body: fd});
+  input.value = '';
+  refresh();
+}
+
+async function resetSound(tier) {
+  await fetch('/api/upload-sound?tier=' + tier, {method: 'DELETE'});
+  refresh();
+}
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>`

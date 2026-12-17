@@ -39,6 +39,7 @@ type DonateEvent struct {
 	Name       string `json:"name"`
 	Amount     string `json:"amount"`
 	Message    string `json:"message"`
+	SoundKey   string `json:"soundKey"`
 	AudioURL   string `json:"audioUrl"`
 	DurationMs int    `json:"durationMs"`
 }
@@ -193,16 +194,15 @@ func loadSounds(baseDir string) {
 	})
 }
 
-func pickAlertWav(soundKey, amountStr string) string {
+func pickSoundKey(soundKey, amountStr string) string {
 	if soundKey == "none" {
-		return ""
+		return "none"
 	}
 	if soundKey != "" && soundKey != "auto" {
-		if item, ok := soundMap[soundKey]; ok {
-			return item.WavPath
+		if _, ok := soundMap[soundKey]; ok {
+			return soundKey
 		}
 	}
-	// Auto-pick by numeric amount
 	cleaned := strings.ReplaceAll(amountStr, " ", "")
 	amt := 0
 	if m := numRe.FindString(cleaned); m != "" {
@@ -221,9 +221,9 @@ func pickAlertWav(soundKey, amountStr string) string {
 		found = true
 	}
 	if found {
-		return chosen.WavPath
+		return chosen.Key
 	}
-	return ""
+	return "none"
 }
 
 func splitTextRunes(text string, maxLen int) []string {
@@ -300,15 +300,13 @@ func fetchGoogleTTS(id, text string) (string, error) {
 	return outMp3, nil
 }
 
-func buildDonationAudio(id, text, selectedAlertWav string) (string, int, error) {
+func buildDonationAudio(id, text string) (string, int, error) {
 	ttsAiff := filepath.Join(audioDir, id+"_tts.aiff")
 	ttsEspeak := filepath.Join(audioDir, id+"_espeak.wav")
-	ttsWav := filepath.Join(audioDir, id+"_tts.wav")
 	finalWav := filepath.Join(audioDir, id+".wav")
 
 	defer os.Remove(ttsAiff)
 	defer os.Remove(ttsEspeak)
-	defer os.Remove(ttsWav)
 
 	var srcForConv string
 	if _, err := exec.LookPath("say"); err == nil {
@@ -329,43 +327,15 @@ func buildDonationAudio(id, text, selectedAlertWav string) (string, int, error) 
 			if eOut, eErr := esCmd.CombinedOutput(); eErr == nil {
 				srcForConv = ttsEspeak
 			} else {
-				log.Printf("espeak-ng failed: %v (%s)", eErr, string(eOut))
-				if selectedAlertWav != "" {
-					if cpOut, cpErr := exec.Command("ffmpeg", "-y", "-i", selectedAlertWav, "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", finalWav).CombinedOutput(); cpErr == nil {
-						return "/audio/" + id + ".wav", 6000, nil
-					} else {
-						log.Printf("fallback copy failed: %v (%s)", cpErr, string(cpOut))
-					}
-				}
-				return "", 0, fmt.Errorf("all tts failed")
+				return "", 0, fmt.Errorf("all tts failed: %v (%s)", eErr, string(eOut))
 			}
 		}
 	}
 
-	// Convert TTS audio to 22050Hz mono 16-bit PCM WAV
-	convCmd := exec.Command("ffmpeg", "-y", "-i", srcForConv, "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", ttsWav)
+	// Convert TTS audio directly to 22050Hz mono 16-bit PCM WAV
+	convCmd := exec.Command("ffmpeg", "-y", "-i", srcForConv, "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", finalWav)
 	if out, err := convCmd.CombinedOutput(); err != nil {
 		return "", 0, fmt.Errorf("ffmpeg tts convert failed: %v (%s)", err, string(out))
-	}
-
-	if selectedAlertWav != "" {
-		// Concatenate selectedAlertWav + ttsWav
-		concatCmd := exec.Command(
-			"ffmpeg", "-y",
-			"-i", selectedAlertWav,
-			"-i", ttsWav,
-			"-filter_complex", "[0:a][1:a]concat=n=2:v=0:a=1[out]",
-			"-map", "[out]",
-			"-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le",
-			finalWav,
-		)
-		if out, err := concatCmd.CombinedOutput(); err != nil {
-			return "", 0, fmt.Errorf("ffmpeg concat failed: %v (%s)", err, string(out))
-		}
-	} else {
-		if err := os.Rename(ttsWav, finalWav); err != nil {
-			return "", 0, err
-		}
 	}
 
 	// Estimate duration from PCM WAV size: 22050 samples/sec * 2 bytes/sample = 44100 bytes/sec
@@ -539,8 +509,8 @@ func main() {
 		id := strconv.FormatInt(time.Now().UnixNano(), 36)
 		spokenText := fmt.Sprintf("%s задонатил %s. %s", req.Name, req.Amount, req.Message)
 
-		selectedWav := pickAlertWav(req.Sound, req.Amount)
-		audioURL, durationMs, err := buildDonationAudio(id, spokenText, selectedWav)
+		soundKey := pickSoundKey(req.Sound, req.Amount)
+		audioURL, durationMs, err := buildDonationAudio(id, spokenText)
 		if err != nil {
 			log.Printf("Audio generation error: %v", err)
 			durationMs = 6000
@@ -551,6 +521,7 @@ func main() {
 			Name:       req.Name,
 			Amount:     req.Amount,
 			Message:    req.Message,
+			SoundKey:   soundKey,
 			AudioURL:   audioURL,
 			DurationMs: durationMs,
 		}
