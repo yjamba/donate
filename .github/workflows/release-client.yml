@@ -1,0 +1,41 @@
+name: Build DonateOverlay.exe
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'client-win/**'
+      - '.github/workflows/release-client.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Build DonateOverlay.exe
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          GOOS=windows GOARCH=amd64 go build \
+            -ldflags="-s -w -X main.Version=${SHORT_SHA} -X main.GistID=5038c2f1d9423b5dd695577d837853b3 -X main.GitHubRepo=${GITHUB_REPOSITORY}" \
+            -o DonateOverlay.exe ./client-win
+
+      - name: Publish to GitHub Release (latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: DonateOverlay Latest
+          body: |
+            Автосборка клиента DonateOverlay.exe
+            Коммит: ${{ github.sha }}
+          files: DonateOverlay.exe
+          prerelease: false
+          make_latest: true

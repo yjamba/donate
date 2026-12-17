@@ -28,6 +28,8 @@ import (
 var (
 	DefaultServerURL = "http://localhost:3000"
 	GistID           = ""
+	Version          = "dev"
+	GitHubRepo       = "yjamba/donate"
 )
 
 //go:embed embedded_sounds/*.wav
@@ -130,6 +132,8 @@ var (
 
 	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
 	procCreateMutexW     = kernel32.NewProc("CreateMutexW")
+	procReleaseMutex     = kernel32.NewProc("ReleaseMutex")
+	procCloseHandle      = kernel32.NewProc("CloseHandle")
 	procGetLastError     = kernel32.NewProc("GetLastError")
 	procPlaySoundW       = winmm.NewProc("PlaySoundW")
 	procMciSendStringW   = winmm.NewProc("mciSendStringW")
@@ -194,6 +198,7 @@ var (
 	connConnected bool
 	connServerURL string
 	recentLogs    []string
+	singleMutexH  uintptr
 )
 
 type uiLogWriter struct{}
@@ -564,24 +569,47 @@ func downloadAudio(baseURL, audioPath, id string) (string, error) {
 	return tmpPath, nil
 }
 
-// scaleWavPCM scales 16-bit PCM WAV data by volumePercent (0..100).
+// scaleWavPCM finds the RIFF "data" chunk and scales 16-bit PCM samples by volumePercent (0..100).
 func scaleWavPCM(data []byte, volumePercent int) []byte {
-	if volumePercent >= 100 {
+	if volumePercent >= 100 || len(data) < 44 {
 		return data
 	}
 	out := make([]byte, len(data))
 	copy(out, data)
-	if len(out) <= 44 {
+
+	// Walk RIFF chunks starting at offset 12 (after "RIFF" + size + "WAVE")
+	pos := 12
+	dataStart := -1
+	dataEnd := len(out)
+	for pos+8 <= len(out) {
+		chunkID := string(out[pos : pos+4])
+		chunkSize := int(binary.LittleEndian.Uint32(out[pos+4 : pos+8]))
+		if chunkID == "data" {
+			dataStart = pos + 8
+			if dataStart+chunkSize < dataEnd {
+				dataEnd = dataStart + chunkSize
+			}
+			break
+		}
+		// Chunks are word-aligned (padded to even byte)
+		step := 8 + chunkSize + (chunkSize & 1)
+		if step <= 8 {
+			break
+		}
+		pos += step
+	}
+	if dataStart < 0 || dataStart >= len(out) {
 		return out
 	}
+
 	if volumePercent <= 0 {
-		for i := 44; i < len(out); i++ {
+		for i := dataStart; i < dataEnd; i++ {
 			out[i] = 0
 		}
 		return out
 	}
 	factor := float64(volumePercent) / 100.0
-	for i := 44; i+1 < len(out); i += 2 {
+	for i := dataStart; i+1 < dataEnd; i += 2 {
 		s := int16(binary.LittleEndian.Uint16(out[i : i+2]))
 		scaled := int32(float64(s) * factor)
 		if scaled > 32767 {
@@ -802,6 +830,129 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 	}
 }
 
+type UpdateInfo struct {
+	CurrentVersion string `json:"currentVersion"`
+	LatestCommit   string `json:"latestCommit"`
+	PublishedAt    string `json:"publishedAt"`
+	Notes          string `json:"notes"`
+	DownloadURL    string `json:"downloadUrl"`
+	HasUpdate      bool   `json:"hasUpdate"`
+	Error          string `json:"error,omitempty"`
+}
+
+func checkGitHubUpdate() UpdateInfo {
+	info := UpdateInfo{CurrentVersion: Version}
+	client := &http.Client{Timeout: 10 * time.Second}
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/tags/latest", GitHubRepo)
+	req, _ := http.NewRequest("GET", apiURL, nil)
+	req.Header.Set("User-Agent", "DonateOverlay")
+	resp, err := client.Do(req)
+	if err != nil {
+		info.Error = err.Error()
+		return info
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		info.Error = fmt.Sprintf("GitHub вернул статус %d (проверь, что репозиторий %s публичный и есть релиз latest)", resp.StatusCode, GitHubRepo)
+		return info
+	}
+	var rel struct {
+		Body        string `json:"body"`
+		PublishedAt string `json:"published_at"`
+		Assets      []struct {
+			Name               string `json:"name"`
+			BrowserDownloadURL string `json:"browser_download_url"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		info.Error = err.Error()
+		return info
+	}
+	info.PublishedAt = rel.PublishedAt
+	info.Notes = strings.TrimSpace(rel.Body)
+	for _, line := range strings.Split(rel.Body, "\n") {
+		if strings.Contains(line, "Коммит:") {
+			parts := strings.SplitN(line, ":", 2)
+			if len(parts) == 2 {
+				sha := strings.TrimSpace(parts[1])
+				if len(sha) >= 7 {
+					info.LatestCommit = sha[:7]
+				} else {
+					info.LatestCommit = sha
+				}
+			}
+		}
+	}
+	for _, a := range rel.Assets {
+		if strings.EqualFold(a.Name, "DonateOverlay.exe") {
+			info.DownloadURL = a.BrowserDownloadURL
+			break
+		}
+	}
+	if info.LatestCommit != "" && info.LatestCommit != Version {
+		info.HasUpdate = true
+	} else if info.DownloadURL != "" && Version == "dev" {
+		info.HasUpdate = true
+	}
+	return info
+}
+
+func applyGitHubUpdate(downloadURL string) error {
+	if downloadURL == "" {
+		return fmt.Errorf("ссылка на файл не найдена")
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	newPath := exePath + ".new"
+	oldPath := exePath + ".old"
+	_ = os.Remove(newPath)
+	_ = os.Remove(oldPath)
+
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Get(downloadURL)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("ошибка скачивания: %d", resp.StatusCode)
+	}
+	f, err := os.Create(newPath)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, resp.Body); err != nil {
+		f.Close()
+		return err
+	}
+	f.Close()
+
+	if err := os.Rename(exePath, oldPath); err != nil {
+		return fmt.Errorf("не удалось переименовать текущий exe: %v", err)
+	}
+	if err := os.Rename(newPath, exePath); err != nil {
+		_ = os.Rename(oldPath, exePath)
+		return fmt.Errorf("не удалось заменить exe: %v", err)
+	}
+
+	// Release single-instance mutex and start the updated executable
+	if singleMutexH != 0 {
+		procReleaseMutex.Call(singleMutexH)
+		procCloseHandle.Call(singleMutexH)
+	}
+	cmd := exec.Command(exePath, os.Args[1:]...)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		os.Exit(0)
+	}()
+	return nil
+}
+
 func startLocalUI(queue chan DonateEvent) {
 	ln, err := net.Listen("tcp", "127.0.0.1:17321")
 	if err != nil {
@@ -945,6 +1096,29 @@ func startLocalUI(queue chan DonateEvent) {
 		fmt.Fprint(w, `{"ok":true}`)
 	})
 
+	mux.HandleFunc("/api/update/check", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(checkGitHubUpdate())
+	})
+
+	mux.HandleFunc("/api/update/apply", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		info := checkGitHubUpdate()
+		if info.Error != "" {
+			http.Error(w, info.Error, http.StatusBadRequest)
+			return
+		}
+		if err := applyGitHubUpdate(info.DownloadURL); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+
 	go func() {
 		_ = http.Serve(ln, mux)
 	}()
@@ -964,12 +1138,17 @@ func main() {
 	flagServer := flag.String("server", "", "Override server URL")
 	flag.Parse()
 
-	procCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(utf16Ptr("DonateOverlaySingleInstanceMutex"))))
+	mHandle, _, _ := procCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(utf16Ptr("DonateOverlaySingleInstanceMutex"))))
+	singleMutexH = mHandle
 	if lastErr, _, _ := procGetLastError.Call(); lastErr == 183 {
 		fmt.Println("DonateOverlay уже запущен! Открой http://127.0.0.1:17321 для настроек.")
 		_ = exec.Command("cmd", "/C", "start", "", "http://127.0.0.1:17321").Start()
 		time.Sleep(2 * time.Second)
 		return
+	}
+
+	if exePath, err := os.Executable(); err == nil {
+		_ = os.Remove(exePath + ".old")
 	}
 
 	loadConfig()
@@ -1092,6 +1271,7 @@ const settingsPageHTML = `<!DOCTYPE html>
     <button class="tab active" onclick="showTab('ui', this)">Баннер и звук</button>
     <button class="tab" onclick="showTab('sounds', this)">Свои звуки</button>
     <button class="tab" onclick="showTab('logs', this)">Логи</button>
+    <button class="tab" onclick="showTab('update', this); checkUpd();">Обновления</button>
   </div>
 
   <div class="panel active" id="tab-ui">
@@ -1153,6 +1333,17 @@ const settingsPageHTML = `<!DOCTYPE html>
   <div class="panel" id="tab-logs">
     <div style="margin-bottom:8px;font-size:13px;color:#a8a8be;">Сервер: <span id="srvUrl">-</span></div>
     <pre id="logsBox"></pre>
+  </div>
+
+  <div class="panel" id="tab-update">
+    <div class="row"><label>Текущая версия: <span id="curVer">-</span></label></div>
+    <div class="row"><label>Последняя на GitHub: <span id="latVer">-</span></label></div>
+    <div class="row" style="font-size:13px;color:#a8a8be;" id="updStatus">Нажми «Проверить обновления».</div>
+    <pre id="updNotes" style="height:120px;margin-bottom:14px;"></pre>
+    <div class="btn-row">
+      <button class="btn sec" onclick="checkUpd()">Проверить обновления</button>
+      <button class="btn" id="updBtn" style="display:none;" onclick="applyUpd()">Обновить и перезапустить</button>
+    </div>
   </div>
 </div>
 
@@ -1222,6 +1413,46 @@ async function uploadSound(tier, input) {
 async function resetSound(tier) {
   await fetch('/api/upload-sound?tier=' + tier, {method: 'DELETE'});
   refresh();
+}
+
+async function checkUpd() {
+  const st = document.getElementById('updStatus');
+  const btn = document.getElementById('updBtn');
+  st.textContent = 'Проверяю GitHub Releases...';
+  try {
+    const r = await fetch('/api/update/check');
+    const u = await r.json();
+    document.getElementById('curVer').textContent = u.currentVersion || 'dev';
+    document.getElementById('latVer').textContent = u.latestCommit || '-';
+    document.getElementById('updNotes').textContent = u.notes || '';
+    if (u.error) {
+      st.textContent = '❌ ' + u.error;
+      btn.style.display = 'none';
+    } else if (u.hasUpdate) {
+      st.textContent = '🔥 Доступно обновление!';
+      btn.style.display = 'inline-block';
+    } else {
+      st.textContent = '✅ У тебя последняя версия!';
+      btn.style.display = 'none';
+    }
+  } catch (e) {
+    st.textContent = '❌ Ошибка проверки: ' + e;
+  }
+}
+
+async function applyUpd() {
+  const st = document.getElementById('updStatus');
+  const btn = document.getElementById('updBtn');
+  btn.disabled = true;
+  st.textContent = '⏳ Скачиваю обновление и перезапускаю...';
+  try {
+    const r = await fetch('/api/update/apply', {method: 'POST'});
+    if (!r.ok) throw new Error(await r.text());
+    setTimeout(() => location.reload(), 2500);
+  } catch (e) {
+    st.textContent = '❌ Ошибка: ' + e.message;
+    btn.disabled = false;
+  }
 }
 
 refresh();
