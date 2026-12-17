@@ -1119,17 +1119,15 @@ func applyGitHubUpdate(downloadURL string) error {
 		return fmt.Errorf("не удалось заменить exe: %v", err)
 	}
 
-	// Release single-instance mutex and start the updated executable
+	// Release single-instance mutex and schedule restart after 1s so port 17321 & mutex are free
 	if singleMutexH != 0 {
 		procReleaseMutex.Call(singleMutexH)
 		procCloseHandle.Call(singleMutexH)
 	}
-	cmd := exec.Command(exePath, os.Args[1:]...)
-	if err := cmd.Start(); err != nil {
-		return err
-	}
+	restartCmd := fmt.Sprintf(`ping 127.0.0.1 -n 2 >nul & start "" "%s"`, exePath)
+	_ = exec.Command("cmd", "/C", restartCmd).Start()
 	go func() {
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(150 * time.Millisecond)
 		os.Exit(0)
 	}()
 	return nil
@@ -1362,12 +1360,20 @@ func startLocalUI(queue chan DonateEvent) {
 		_ = http.Serve(ln, mux)
 	}()
 
-	// Open settings UI in Edge app mode (or fallback to default browser)
+	// Open settings UI in Edge app mode if installed, otherwise default browser
 	go func() {
-		time.Sleep(400 * time.Millisecond)
-		if err := exec.Command("cmd", "/C", "start", "", "msedge", "--app="+uiURL).Start(); err != nil {
-			_ = exec.Command("cmd", "/C", "start", "", uiURL).Start()
+		time.Sleep(350 * time.Millisecond)
+		edgePaths := []string{
+			`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
+			`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
 		}
+		for _, ep := range edgePaths {
+			if _, err := os.Stat(ep); err == nil {
+				_ = exec.Command(ep, "--app="+uiURL).Start()
+				return
+			}
+		}
+		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", uiURL).Start()
 	}()
 }
 
