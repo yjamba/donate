@@ -23,5 +23,6 @@ COPY --from=builder /donate-server /app/donate-server
 COPY sounds /app/sounds
 
 ENV PORT=10000
+ENV LD_LIBRARY_PATH=/opt/piper
 EXPOSE 10000
 CMD ["/app/donate-server", "-sounds-dir", "/app/sounds"]

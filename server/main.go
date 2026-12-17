@@ -241,8 +241,18 @@ func buildDonationAudio(id, text, selectedAlertWav string) (string, int, error) 
 	if _, err := os.Stat(piperBin); err == nil {
 		// Linux / Docker: fast offline neural Russian TTS via Piper
 		piperCmd := exec.Command(piperBin, "--model", piperModel, "--output_file", ttsRaw)
+		piperCmd.Env = append(os.Environ(), "LD_LIBRARY_PATH=/opt/piper")
 		piperCmd.Stdin = strings.NewReader(text)
 		if out, err := piperCmd.CombinedOutput(); err != nil {
+			log.Printf("piper failed: %v (%s)", err, string(out))
+			if selectedAlertWav != "" {
+				// Fallback: copy alert sound alone so sound still plays even if TTS fails
+				if cpOut, cpErr := exec.Command("ffmpeg", "-y", "-i", selectedAlertWav, "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", finalWav).CombinedOutput(); cpErr == nil {
+					return "/audio/" + id + ".wav", 6000, nil
+				} else {
+					log.Printf("fallback copy failed: %v (%s)", cpErr, string(cpOut))
+				}
+			}
 			return "", 0, fmt.Errorf("piper failed: %v (%s)", err, string(out))
 		}
 		srcForConv = ttsRaw
