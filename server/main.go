@@ -35,6 +35,7 @@ type SoundItem struct {
 
 type DonateEvent struct {
 	Seq        int64  `json:"seq"`
+	Type       string `json:"type"` // "donate" or "chat"
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Amount     string `json:"amount"`
@@ -517,6 +518,7 @@ func main() {
 		}
 
 		ev := DonateEvent{
+			Type:       "donate",
 			ID:         id,
 			Name:       req.Name,
 			Amount:     req.Amount,
@@ -527,6 +529,44 @@ func main() {
 		}
 		seq := broker.Publish(ev)
 		log.Printf("Donate sent #%d: %s (%s): %s [audio=%s, %dms]", seq, req.Name, req.Amount, req.Message, audioURL, durationMs)
+
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"ok":true,"id":%q}`, id)
+	})
+
+	mux.HandleFunc("/api/chat", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req DonateRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid JSON", http.StatusBadRequest)
+			return
+		}
+		if pinCode != "" && strings.TrimSpace(req.Pin) != pinCode {
+			http.Error(w, "Неверный PIN-код", http.StatusForbidden)
+			return
+		}
+		req.Name = strings.TrimSpace(req.Name)
+		req.Message = strings.TrimSpace(req.Message)
+		if req.Name == "" {
+			req.Name = "Зритель"
+		}
+		if req.Message == "" {
+			http.Error(w, "Сообщение не может быть пустым", http.StatusBadRequest)
+			return
+		}
+
+		id := strconv.FormatInt(time.Now().UnixNano(), 36)
+		ev := DonateEvent{
+			Type:    "chat",
+			ID:      id,
+			Name:    req.Name,
+			Message: req.Message,
+		}
+		seq := broker.Publish(ev)
+		log.Printf("Chat #%d: %s: %s", seq, req.Name, req.Message)
 
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"ok":true,"id":%q}`, id)
@@ -562,6 +602,12 @@ const sendPageHTML = `<!DOCTYPE html>
   .presets { display: flex; gap: 8px; margin-bottom: 14px; }
   .preset { flex: 1; padding: 8px; background: #232334; border: 1px solid #35354f; border-radius: 8px; color: #ffd166; font-size: 13px; font-weight: 600; cursor: pointer; }
   .preset:hover { background: #2d2d42; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+  .tab { flex: 1; padding: 9px; background: #101018; border: 1px solid #2f2f45; border-radius: 10px; color: #a8a8be; font-weight: 700; cursor: pointer; }
+  .tab.active { background: #252538; color: #ffd166; border-color: #ffd166; }
+  .chat-log { background: #101018; border: 1px solid #2f2f45; border-radius: 10px; padding: 10px 12px; height: 180px; overflow-y: auto; margin-bottom: 12px; font-size: 14px; }
+  .chat-line { margin-bottom: 6px; line-height: 1.35; word-break: break-word; }
+  .chat-line b { color: #ffd166; }
   button[type="submit"] {
     width: 100%; padding: 14px; border: none; border-radius: 10px; font-size: 16px; font-weight: 700;
     background: linear-gradient(135deg, #ffd166, #f77f00); color: #14141e; cursor: pointer; transition: transform .1s;
@@ -574,29 +620,40 @@ const sendPageHTML = `<!DOCTYPE html>
 <body>
 <div class="card">
   <h1>💸 Донат стримеру Райымбечному</h1>
+  <div class="tabs">
+    <button type="button" class="tab active" onclick="switchTab('donate', this)">💸 Донат</button>
+    <button type="button" class="tab" onclick="switchTab('chat', this)">💬 Чат</button>
+  </div>
   <form id="form">
     <div class="row">
       <div>
         <label>Твой ник</label>
         <input type="text" id="name" value="Зритель" maxlength="32" required>
       </div>
-      <div>
+      <div id="amtCol">
         <label>Сумма</label>
         <input type="text" id="amount" value="1000" maxlength="20" required>
       </div>
     </div>
-    <div class="presets">
-      <button type="button" class="preset" onclick="setAmt('1000')">1000</button>
-      <button type="button" class="preset" onclick="setAmt('5000')">5000</button>
-      <button type="button" class="preset" onclick="setAmt('10000')">10000</button>
+    <div id="donateFields">
+      <div class="presets">
+        <button type="button" class="preset" onclick="setAmt('1000')">1000</button>
+        <button type="button" class="preset" onclick="setAmt('5000')">5000</button>
+        <button type="button" class="preset" onclick="setAmt('10000')">10000</button>
+      </div>
+      <label>Звук уведомления</label>
+      <select id="sound">
+        <option value="auto">Авто по сумме</option>
+        <option value="none">Без звука (только озвучка)</option>
+      </select>
+      <label>Сообщение (озвучится голосом)</label>
+      <textarea id="message" placeholder="Пиши сюда что-нибудь смешное..." maxlength="250"></textarea>
     </div>
-    <label>Звук уведомления</label>
-    <select id="sound">
-      <option value="auto">Авто по сумме</option>
-      <option value="none">Без звука (только озвучка)</option>
-    </select>
-    <label>Сообщение (озвучится голосом)</label>
-    <textarea id="message" placeholder="Пиши сюда что-нибудь смешное..." maxlength="250" required></textarea>
+    <div id="chatFields" style="display:none;">
+      <div class="chat-log" id="chatLog"></div>
+      <label>Сообщение в чат (Enter — отправить)</label>
+      <input type="text" id="chatMsg" placeholder="Напиши в чат без звука..." maxlength="200">
+    </div>
     <div id="pinRow" style="display:none;">
       <label>PIN-код</label>
       <input type="text" id="pin" placeholder="Спроси PIN у организатора" maxlength="32">
@@ -610,8 +667,40 @@ const form = document.getElementById('form');
 const btn = document.getElementById('btn');
 const statusEl = document.getElementById('status');
 const soundEl = document.getElementById('sound');
+const chatLog = document.getElementById('chatLog');
+let mode = 'donate';
 
 function setAmt(val) { document.getElementById('amount').value = val; }
+
+function switchTab(m, el) {
+  mode = m;
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  el.classList.add('active');
+  document.getElementById('donateFields').style.display = m === 'donate' ? 'block' : 'none';
+  document.getElementById('amtCol').style.display = m === 'donate' ? 'block' : 'none';
+  document.getElementById('chatFields').style.display = m === 'chat' ? 'block' : 'none';
+  btn.textContent = m === 'donate' ? 'Отправить на экран' : 'Отправить в чат';
+  statusEl.textContent = '';
+}
+
+function appendChat(name, msg) {
+  const div = document.createElement('div');
+  div.className = 'chat-line';
+  const b = document.createElement('b');
+  b.textContent = name + ': ';
+  div.appendChild(b);
+  div.appendChild(document.createTextNode(msg));
+  chatLog.appendChild(div);
+  chatLog.scrollTop = chatLog.scrollHeight;
+}
+
+const es = new EventSource('/events');
+es.onmessage = (e) => {
+  try {
+    const ev = JSON.parse(e.data);
+    if (ev.type === 'chat') appendChat(ev.name, ev.message);
+  } catch (_) {}
+};
 
 fetch('/api/sounds').then(r => r.json()).then(data => {
   const list = Array.isArray(data) ? data : (data.sounds || []);
@@ -630,6 +719,33 @@ fetch('/api/sounds').then(r => r.json()).then(data => {
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   btn.disabled = true;
+  if (mode === 'chat') {
+    const msg = document.getElementById('chatMsg').value.trim();
+    if (!msg) { btn.disabled = false; return; }
+    try {
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: document.getElementById('name').value,
+          message: msg,
+          pin: document.getElementById('pin').value
+        })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      document.getElementById('chatMsg').value = '';
+      statusEl.textContent = '';
+    } catch (err) {
+      statusEl.textContent = '❌ Ошибка: ' + err.message;
+      statusEl.style.color = '#f87171';
+    } finally {
+      btn.disabled = false;
+    }
+    return;
+  }
+
+  const dMsg = document.getElementById('message').value.trim();
+  if (!dMsg) { btn.disabled = false; return; }
   statusEl.textContent = 'Генерируем озвучку...';
   statusEl.style.color = '#a8a8be';
   try {
@@ -639,7 +755,7 @@ form.addEventListener('submit', async (e) => {
       body: JSON.stringify({
         name: document.getElementById('name').value,
         amount: document.getElementById('amount').value,
-        message: document.getElementById('message').value,
+        message: dMsg,
         sound: soundEl.value,
         pin: document.getElementById('pin').value
       })

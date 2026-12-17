@@ -36,6 +36,7 @@ var (
 var embeddedSounds embed.FS
 
 type DonateEvent struct {
+	Type       string `json:"type"` // "donate" or "chat"
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Amount     string `json:"amount"`
@@ -50,6 +51,8 @@ type AppConfig struct {
 	OpacityPercent int    `json:"opacityPercent"` // 25..100
 	VolumePercent  int    `json:"volumePercent"`  // 0..100
 	Position       string `json:"position"`       // top-center, top-left, top-right, bottom-center
+	ChatEnabled    bool   `json:"chatEnabled"`
+	ChatPosition   string `json:"chatPosition"` // right-top, left-top, right-bottom, left-bottom
 }
 
 const (
@@ -77,6 +80,7 @@ const (
 	SM_CYSCREEN = 1
 
 	TRANSPARENT  = 1
+	DT_LEFT      = 0x00000000
 	DT_CENTER    = 0x00000001
 	DT_WORDBREAK = 0x00000010
 	DT_NOPREFIX  = 0x00000800
@@ -91,9 +95,11 @@ const (
 	SND_MEMORY    = 0x0004
 	SND_FILENAME  = 0x00020000
 
-	colorKey = 0x00010101
-	baseWinW = 640
-	baseWinH = 190
+	colorKey  = 0x00010101
+	baseWinW  = 640
+	baseWinH  = 190
+	baseChatW = 380
+	baseChatH = 220
 )
 
 var (
@@ -185,6 +191,11 @@ var (
 	curHeader  string
 	curMessage string
 	mainHwnd   uintptr
+	chatHwnd   uintptr
+
+	chatMu       sync.Mutex
+	chatMessages []ChatLine
+	chatTimerGen uint64
 
 	cfgMu  sync.RWMutex
 	appCfg = AppConfig{
@@ -192,8 +203,17 @@ var (
 		OpacityPercent: 95,
 		VolumePercent:  100,
 		Position:       "top-center",
+		ChatEnabled:    true,
+		ChatPosition:   "right-top",
 	}
+)
 
+type ChatLine struct {
+	Name    string `json:"name"`
+	Message string `json:"message"`
+}
+
+var (
 	statusMu      sync.RWMutex
 	connConnected bool
 	connServerURL string
@@ -244,6 +264,10 @@ func loadConfig() {
 	if loaded.Position != "" {
 		appCfg.Position = loaded.Position
 	}
+	appCfg.ChatEnabled = loaded.ChatEnabled
+	if loaded.ChatPosition != "" {
+		appCfg.ChatPosition = loaded.ChatPosition
+	}
 	cfgMu.Unlock()
 }
 
@@ -265,6 +289,9 @@ func saveConfig(c AppConfig) {
 	}
 	if c.Position == "" {
 		c.Position = "top-center"
+	}
+	if c.ChatPosition == "" {
+		c.ChatPosition = "right-top"
 	}
 
 	cfgMu.Lock()
@@ -322,6 +349,156 @@ func applyWindowGeometry(hwnd uintptr, show bool) {
 	}
 	// HWND_TOPMOST = ^uintptr(0)
 	procSetWindowPos.Call(hwnd, ^uintptr(0), uintptr(x), uintptr(y), uintptr(w), uintptr(h), flags)
+}
+
+func scaledChatDims(c AppConfig) (int32, int32) {
+	w := int32(baseChatW * c.ScalePercent / 100)
+	h := int32(baseChatH * c.ScalePercent / 100)
+	return w, h
+}
+
+func calcChatPos(c AppConfig, w, h int32) (int32, int32) {
+	sw, _, _ := procGetSystemMetrics.Call(SM_CXSCREEN)
+	sh, _, _ := procGetSystemMetrics.Call(SM_CYSCREEN)
+	screenW := int32(sw)
+	screenH := int32(sh)
+	margin := int32(22)
+
+	switch c.ChatPosition {
+	case "left-top":
+		return margin, 110
+	case "left-bottom":
+		return margin, screenH - h - 72
+	case "right-bottom":
+		return screenW - w - margin, screenH - h - 72
+	default: // right-top
+		return screenW - w - margin, 110
+	}
+}
+
+func applyChatGeometry(hwnd uintptr, show bool) {
+	if hwnd == 0 {
+		return
+	}
+	c := getConfig()
+	w, h := scaledChatDims(c)
+	x, y := calcChatPos(c, w, h)
+
+	alpha := byte(c.OpacityPercent * 255 / 100)
+	procSetLayeredWindowAttrs.Call(hwnd, colorKey, uintptr(alpha), LWA_COLORKEY|LWA_ALPHA)
+
+	flags := uintptr(0x0010)
+	if show {
+		flags |= 0x0040
+	} else {
+		flags |= 0x0080
+	}
+	procSetWindowPos.Call(hwnd, ^uintptr(0), uintptr(x), uintptr(y), uintptr(w), uintptr(h), flags)
+}
+
+func chatWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	switch msg {
+	case WM_APP_SHOW:
+		applyChatGeometry(hwnd, true)
+		procInvalidateRect.Call(hwnd, 0, 1)
+		procShowWindow.Call(hwnd, SW_SHOWNOACTIVATE)
+		procUpdateWindow.Call(hwnd)
+		return 0
+	case WM_APP_HIDE:
+		procShowWindow.Call(hwnd, SW_HIDE)
+		return 0
+	case WM_PAINT:
+		var ps PAINTSTRUCT
+		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+
+		c := getConfig()
+		w, h := scaledChatDims(c)
+		scale := float64(c.ScalePercent) / 100.0
+
+		bgBrush, _, _ := procCreateSolidBrush.Call(colorKey)
+		fullRect := RECT{Left: 0, Top: 0, Right: w, Bottom: h}
+		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&fullRect)), bgBrush)
+
+		cardBrush, _, _ := procCreateSolidBrush.Call(0x001A1212)
+		borderPen, _, _ := procCreatePen.Call(0, 2, 0x004A3830)
+		oldBrush, _, _ := procSelectObject.Call(hdc, cardBrush)
+		oldPen, _, _ := procSelectObject.Call(hdc, borderPen)
+		procRoundRect.Call(hdc, 4, 4, uintptr(w-4), uintptr(h-4), 16, 16)
+
+		procSetBkMode.Call(hdc, TRANSPARENT)
+
+		fontSize := int32(17 * scale)
+		chatFont, _, _ := procCreateFontW.Call(
+			uintptr(fontSize), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0,
+			uintptr(unsafe.Pointer(utf16Ptr("Segoe UI"))),
+		)
+		oldFont, _, _ := procSelectObject.Call(hdc, chatFont)
+		procSetTextColor.Call(hdc, 0x00FFFFFF)
+
+		chatMu.Lock()
+		lines := append([]ChatLine(nil), chatMessages...)
+		chatMu.Unlock()
+
+		var sb strings.Builder
+		for i, cl := range lines {
+			if i > 0 {
+				sb.WriteString("\n")
+			}
+			sb.WriteString(cl.Name)
+			sb.WriteString(": ")
+			sb.WriteString(cl.Message)
+		}
+		txt := sb.String()
+		if txt != "" {
+			pad := int32(14 * scale)
+			r := RECT{Left: pad, Top: pad, Right: w - pad, Bottom: h - pad}
+			txtUTF16 := syscall.StringToUTF16(txt)
+			procDrawTextW.Call(
+				hdc,
+				uintptr(unsafe.Pointer(&txtUTF16[0])),
+				uintptr(len(txtUTF16)-1),
+				uintptr(unsafe.Pointer(&r)),
+				DT_LEFT|DT_WORDBREAK|DT_NOPREFIX,
+			)
+		}
+
+		procSelectObject.Call(hdc, oldFont)
+		procSelectObject.Call(hdc, oldBrush)
+		procSelectObject.Call(hdc, oldPen)
+		procDeleteObject.Call(chatFont)
+		procDeleteObject.Call(cardBrush)
+		procDeleteObject.Call(borderPen)
+		procDeleteObject.Call(bgBrush)
+
+		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		return 0
+	}
+	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+	return ret
+}
+
+func handleChatMessage(name, message string) {
+	chatMu.Lock()
+	chatMessages = append(chatMessages, ChatLine{Name: name, Message: message})
+	if len(chatMessages) > 6 {
+		chatMessages = chatMessages[len(chatMessages)-6:]
+	}
+	chatTimerGen++
+	gen := chatTimerGen
+	chatMu.Unlock()
+
+	if getConfig().ChatEnabled && chatHwnd != 0 {
+		procPostMessageW.Call(chatHwnd, WM_APP_SHOW, 0, 0)
+		go func(myGen uint64) {
+			time.Sleep(25 * time.Second)
+			chatMu.Lock()
+			stillSame := chatTimerGen == myGen
+			chatMu.Unlock()
+			if stillSame && chatHwnd != 0 {
+				procPostMessageW.Call(chatHwnd, WM_APP_HIDE, 0, 0)
+			}
+		}(gen)
+	}
 }
 
 func utf16Ptr(s string) *uint16 {
@@ -824,8 +1001,13 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			lastSeq = payload.Seq
 		}
 		for _, ev := range payload.Events {
-			log.Printf("💸 Прилетел донат: %s (%s): %s", ev.Name, ev.Amount, ev.Message)
-			queue <- ev
+			if ev.Type == "chat" {
+				log.Printf("💬 Чат: %s: %s", ev.Name, ev.Message)
+				handleChatMessage(ev.Name, ev.Message)
+			} else {
+				log.Printf("💸 Прилетел донат: %s (%s): %s", ev.Name, ev.Amount, ev.Message)
+				queue <- ev
+			}
 		}
 	}
 }
@@ -986,6 +1168,10 @@ func startLocalUI(queue chan DonateEvent) {
 			}
 		}
 
+		chatMu.Lock()
+		chatCopy := append([]ChatLine(nil), chatMessages...)
+		chatMu.Unlock()
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"connected":    connected,
@@ -993,6 +1179,7 @@ func startLocalUI(queue chan DonateEvent) {
 			"config":       getConfig(),
 			"customSounds": custom,
 			"logs":         logsCopy,
+			"chat":         chatCopy,
 		})
 	})
 
@@ -1257,6 +1444,31 @@ func main() {
 	procSetLayeredWindowAttrs.Call(hwnd, colorKey, uintptr(alpha), LWA_COLORKEY|LWA_ALPHA)
 	procShowWindow.Call(hwnd, SW_HIDE)
 
+	// Create secondary transparent click-through overlay window for mini-chat
+	chatClass := utf16Ptr("DonateChatWindowClass")
+	chatWc := WNDCLASSEXW{
+		CbSize:        uint32(unsafe.Sizeof(WNDCLASSEXW{})),
+		LpfnWndProc:   syscall.NewCallback(chatWndProc),
+		HInstance:     hInst,
+		LpszClassName: chatClass,
+	}
+	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&chatWc)))
+	cw, ch := scaledChatDims(c)
+	cx, cy := calcChatPos(c, cw, ch)
+	cHwnd, _, _ := procCreateWindowExW.Call(
+		exStyle,
+		uintptr(unsafe.Pointer(chatClass)),
+		uintptr(unsafe.Pointer(utf16Ptr("DonateChat"))),
+		WS_POPUP,
+		uintptr(cx), uintptr(cy), uintptr(cw), uintptr(ch),
+		0, 0, hInst, 0,
+	)
+	if cHwnd != 0 {
+		chatHwnd = cHwnd
+		procSetLayeredWindowAttrs.Call(cHwnd, colorKey, uintptr(alpha), LWA_COLORKEY|LWA_ALPHA)
+		procShowWindow.Call(cHwnd, SW_HIDE)
+	}
+
 	queue := make(chan DonateEvent, 32)
 	queue <- DonateEvent{
 		ID:         "startup",
@@ -1324,6 +1536,7 @@ const settingsPageHTML = `<!DOCTYPE html>
   </div>
   <div class="tabs">
     <button class="tab active" onclick="showTab('ui', this)">Баннер и звук</button>
+    <button class="tab" onclick="showTab('chat', this)">Чат</button>
     <button class="tab" onclick="showTab('sounds', this)">Свои звуки</button>
     <button class="tab" onclick="showTab('logs', this)">Логи</button>
     <button class="tab" onclick="showTab('update', this); checkUpd();">Обновления</button>
@@ -1351,11 +1564,25 @@ const settingsPageHTML = `<!DOCTYPE html>
         <option value="bottom-center">Снизу по центру</option>
       </select>
     </div>
+    <div class="row" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+      <label style="margin:0;cursor:pointer;"><input type="checkbox" id="chatEn" checked onchange="saveCfg()"> Показывать мини-чат поверх игры</label>
+      <select id="chatPos" style="width:auto;" onchange="saveCfg()">
+        <option value="right-top">Чат: Справа сверху</option>
+        <option value="left-top">Чат: Слева сверху</option>
+        <option value="right-bottom">Чат: Справа снизу</option>
+        <option value="left-bottom">Чат: Слева снизу</option>
+      </select>
+    </div>
     <div class="btn-row">
       <button class="btn" onclick="testDonate('1000')">Тест 1000</button>
       <button class="btn" onclick="testDonate('5000')">Тест 5000</button>
       <button class="btn" onclick="testDonate('10000')">Тест 10000</button>
     </div>
+  </div>
+
+  <div class="panel" id="tab-chat">
+    <div style="margin-bottom:8px;font-size:13px;color:#a8a8be;">Сообщения из чата на сайте (автоматически появляются поверх игры и затухают через 25 сек):</div>
+    <pre id="chatBox"></pre>
   </div>
 
   <div class="panel" id="tab-sounds">
@@ -1427,6 +1654,8 @@ async function refresh() {
       document.getElementById('op').value = d.config.opacityPercent;
       document.getElementById('opVal').textContent = d.config.opacityPercent + '%';
       document.getElementById('pos').value = d.config.position || 'top-center';
+      document.getElementById('chatEn').checked = d.config.chatEnabled !== false;
+      document.getElementById('chatPos').value = d.config.chatPosition || 'right-top';
       cfgLoaded = true;
     }
     const def = {'1000':'Стандартный (Worms)','5000':'Стандартный (Worms)','10000':'Стандартный (Артас)'};
@@ -1436,6 +1665,9 @@ async function refresh() {
     const box = document.getElementById('logsBox');
     box.textContent = (d.logs || []).join('\n');
     box.scrollTop = box.scrollHeight;
+    const cbox = document.getElementById('chatBox');
+    cbox.textContent = (d.chat || []).map(m => m.name + ': ' + m.message).join('\n') || 'Пока сообщений нет...';
+    cbox.scrollTop = cbox.scrollHeight;
   } catch (_) {}
 }
 
@@ -1447,7 +1679,9 @@ async function saveCfg() {
       volumePercent: parseInt(document.getElementById('vol').value),
       scalePercent: parseInt(document.getElementById('scale').value),
       opacityPercent: parseInt(document.getElementById('op').value),
-      position: document.getElementById('pos').value
+      position: document.getElementById('pos').value,
+      chatEnabled: document.getElementById('chatEn').checked,
+      chatPosition: document.getElementById('chatPos').value
     })
   });
 }
