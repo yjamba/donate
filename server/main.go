@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -243,19 +244,28 @@ func buildDonationAudio(id, text, selectedAlertWav string) (string, int, error) 
 		piperCmd := exec.Command(piperBin, "--model", piperModel, "--output_file", ttsRaw)
 		piperCmd.Env = append(os.Environ(), "LD_LIBRARY_PATH=/opt/piper")
 		piperCmd.Stdin = strings.NewReader(text)
-		if out, err := piperCmd.CombinedOutput(); err != nil {
+		if out, err := piperCmd.CombinedOutput(); err == nil {
+			srcForConv = ttsRaw
+		} else {
 			log.Printf("piper failed: %v (%s)", err, string(out))
-			if selectedAlertWav != "" {
-				// Fallback: copy alert sound alone so sound still plays even if TTS fails
-				if cpOut, cpErr := exec.Command("ffmpeg", "-y", "-i", selectedAlertWav, "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", finalWav).CombinedOutput(); cpErr == nil {
-					return "/audio/" + id + ".wav", 6000, nil
-				} else {
-					log.Printf("fallback copy failed: %v (%s)", cpErr, string(cpOut))
+			// Fallback 1: Google Translate TTS (fast, zero RAM overhead)
+			ttsMp3 := filepath.Join(audioDir, id+"_gtts.mp3")
+			defer os.Remove(ttsMp3)
+			gttsURL := "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=ru&q=" + url.QueryEscape(text)
+			if gOut, gErr := exec.Command("curl", "-fsSL", "-A", "Mozilla/5.0", gttsURL, "-o", ttsMp3).CombinedOutput(); gErr == nil {
+				srcForConv = ttsMp3
+			} else {
+				log.Printf("gtts failed: %v (%s)", gErr, string(gOut))
+				if selectedAlertWav != "" {
+					if cpOut, cpErr := exec.Command("ffmpeg", "-y", "-i", selectedAlertWav, "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", finalWav).CombinedOutput(); cpErr == nil {
+						return "/audio/" + id + ".wav", 6000, nil
+					} else {
+						log.Printf("fallback copy failed: %v (%s)", cpErr, string(cpOut))
+					}
 				}
+				return "", 0, fmt.Errorf("tts failed: %v", err)
 			}
-			return "", 0, fmt.Errorf("piper failed: %v (%s)", err, string(out))
 		}
-		srcForConv = ttsRaw
 	} else {
 		// macOS: built-in 'say'
 		sayCmd := exec.Command("say", "-v", voice, "-o", ttsAiff, text)
