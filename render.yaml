@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: raimbek-donate
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: PIN_CODE
+        value: ""
