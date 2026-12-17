@@ -226,36 +226,110 @@ func pickAlertWav(soundKey, amountStr string) string {
 	return ""
 }
 
+func splitTextRunes(text string, maxLen int) []string {
+	words := strings.Fields(text)
+	var chunks []string
+	var cur strings.Builder
+	for _, w := range words {
+		wr := []rune(w)
+		if len(wr) > maxLen {
+			if cur.Len() > 0 {
+				chunks = append(chunks, cur.String())
+				cur.Reset()
+			}
+			for len(wr) > maxLen {
+				chunks = append(chunks, string(wr[:maxLen]))
+				wr = wr[maxLen:]
+			}
+			cur.WriteString(string(wr))
+			continue
+		}
+		curRunes := len([]rune(cur.String()))
+		if curRunes > 0 && curRunes+1+len(wr) > maxLen {
+			chunks = append(chunks, cur.String())
+			cur.Reset()
+		}
+		if cur.Len() > 0 {
+			cur.WriteByte(' ')
+		}
+		cur.WriteString(w)
+	}
+	if cur.Len() > 0 {
+		chunks = append(chunks, cur.String())
+	}
+	if len(chunks) == 0 {
+		return []string{text}
+	}
+	return chunks
+}
+
+func fetchGoogleTTS(id, text string) (string, error) {
+	chunks := splitTextRunes(text, 180)
+	var partFiles []string
+	for i, ch := range chunks {
+		part := filepath.Join(audioDir, fmt.Sprintf("%s_gtts_%d.mp3", id, i))
+		gttsURL := "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=ru&q=" + url.QueryEscape(ch)
+		if out, err := exec.Command("curl", "-fsSL", "-A", "Mozilla/5.0", gttsURL, "-o", part).CombinedOutput(); err != nil {
+			for _, p := range partFiles {
+				_ = os.Remove(p)
+			}
+			return "", fmt.Errorf("curl gtts: %v (%s)", err, string(out))
+		}
+		partFiles = append(partFiles, part)
+	}
+	if len(partFiles) == 1 {
+		return partFiles[0], nil
+	}
+	// Concatenate multiple mp3 chunks via ffmpeg concat demuxer
+	listFile := filepath.Join(audioDir, id+"_parts.txt")
+	var sb strings.Builder
+	for _, p := range partFiles {
+		sb.WriteString("file '" + p + "'\n")
+	}
+	_ = os.WriteFile(listFile, []byte(sb.String()), 0644)
+	outMp3 := filepath.Join(audioDir, id+"_gtts_all.mp3")
+	cmd := exec.Command("ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", outMp3)
+	out, err := cmd.CombinedOutput()
+	_ = os.Remove(listFile)
+	for _, p := range partFiles {
+		_ = os.Remove(p)
+	}
+	if err != nil {
+		return "", fmt.Errorf("ffmpeg gtts concat: %v (%s)", err, string(out))
+	}
+	return outMp3, nil
+}
+
 func buildDonationAudio(id, text, selectedAlertWav string) (string, int, error) {
-	ttsRaw := filepath.Join(audioDir, id+"_tts_raw.wav")
 	ttsAiff := filepath.Join(audioDir, id+"_tts.aiff")
+	ttsEspeak := filepath.Join(audioDir, id+"_espeak.wav")
 	ttsWav := filepath.Join(audioDir, id+"_tts.wav")
 	finalWav := filepath.Join(audioDir, id+".wav")
 
-	defer os.Remove(ttsRaw)
 	defer os.Remove(ttsAiff)
+	defer os.Remove(ttsEspeak)
 	defer os.Remove(ttsWav)
 
 	var srcForConv string
-	piperBin := "/opt/piper/piper"
-	piperModel := "/opt/piper/ru_RU-irina-medium.onnx"
-	if _, err := os.Stat(piperBin); err == nil {
-		// Linux / Docker: fast offline neural Russian TTS via Piper
-		piperCmd := exec.Command(piperBin, "--model", piperModel, "--output_file", ttsRaw)
-		piperCmd.Env = append(os.Environ(), "LD_LIBRARY_PATH=/opt/piper")
-		piperCmd.Stdin = strings.NewReader(text)
-		if out, err := piperCmd.CombinedOutput(); err == nil {
-			srcForConv = ttsRaw
+	if _, err := exec.LookPath("say"); err == nil {
+		// macOS: fast local built-in 'say'
+		sayCmd := exec.Command("say", "-v", voice, "-o", ttsAiff, text)
+		if out, err := sayCmd.CombinedOutput(); err != nil {
+			return "", 0, fmt.Errorf("say failed: %v (%s)", err, string(out))
+		}
+		srcForConv = ttsAiff
+	} else {
+		// Linux / Render: Google TTS (chunked <=180 chars) -> fallback to built-in espeak-ng (~5MB)
+		if gttsFile, gErr := fetchGoogleTTS(id, text); gErr == nil {
+			defer os.Remove(gttsFile)
+			srcForConv = gttsFile
 		} else {
-			log.Printf("piper failed: %v (%s)", err, string(out))
-			// Fallback 1: Google Translate TTS (fast, zero RAM overhead)
-			ttsMp3 := filepath.Join(audioDir, id+"_gtts.mp3")
-			defer os.Remove(ttsMp3)
-			gttsURL := "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=ru&q=" + url.QueryEscape(text)
-			if gOut, gErr := exec.Command("curl", "-fsSL", "-A", "Mozilla/5.0", gttsURL, "-o", ttsMp3).CombinedOutput(); gErr == nil {
-				srcForConv = ttsMp3
+			log.Printf("gtts failed, using espeak-ng fallback: %v", gErr)
+			esCmd := exec.Command("espeak-ng", "-v", "ru", "-w", ttsEspeak, text)
+			if eOut, eErr := esCmd.CombinedOutput(); eErr == nil {
+				srcForConv = ttsEspeak
 			} else {
-				log.Printf("gtts failed: %v (%s)", gErr, string(gOut))
+				log.Printf("espeak-ng failed: %v (%s)", eErr, string(eOut))
 				if selectedAlertWav != "" {
 					if cpOut, cpErr := exec.Command("ffmpeg", "-y", "-i", selectedAlertWav, "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", finalWav).CombinedOutput(); cpErr == nil {
 						return "/audio/" + id + ".wav", 6000, nil
@@ -263,16 +337,9 @@ func buildDonationAudio(id, text, selectedAlertWav string) (string, int, error) 
 						log.Printf("fallback copy failed: %v (%s)", cpErr, string(cpOut))
 					}
 				}
-				return "", 0, fmt.Errorf("tts failed: %v", err)
+				return "", 0, fmt.Errorf("all tts failed")
 			}
 		}
-	} else {
-		// macOS: built-in 'say'
-		sayCmd := exec.Command("say", "-v", voice, "-o", ttsAiff, text)
-		if out, err := sayCmd.CombinedOutput(); err != nil {
-			return "", 0, fmt.Errorf("say failed: %v (%s)", err, string(out))
-		}
-		srcForConv = ttsAiff
 	}
 
 	// Convert TTS audio to 22050Hz mono 16-bit PCM WAV
