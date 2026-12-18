@@ -141,7 +141,6 @@ var (
 	procCreateMutexW     = kernel32.NewProc("CreateMutexW")
 	procReleaseMutex     = kernel32.NewProc("ReleaseMutex")
 	procCloseHandle      = kernel32.NewProc("CloseHandle")
-	procGetLastError     = kernel32.NewProc("GetLastError")
 	procPlaySoundW       = winmm.NewProc("PlaySoundW")
 	procMciSendStringW   = winmm.NewProc("mciSendStringW")
 )
@@ -1384,11 +1383,11 @@ func main() {
 	flagServer := flag.String("server", "", "Override server URL")
 	flag.Parse()
 
-	mHandle, _, _ := procCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(utf16Ptr("DonateOverlaySingleInstanceMutex"))))
+	mHandle, _, mutexErr := procCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(utf16Ptr("DonateOverlaySingleInstanceMutex"))))
 	singleMutexH = mHandle
-	if lastErr, _, _ := procGetLastError.Call(); lastErr == 183 {
+	if errno, ok := mutexErr.(syscall.Errno); ok && errno == 183 {
 		fmt.Println("DonateOverlay уже запущен! Открой http://127.0.0.1:17321 для настроек.")
-		_ = exec.Command("cmd", "/C", "start", "", "http://127.0.0.1:17321").Start()
+		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", "http://127.0.0.1:17321").Start()
 		time.Sleep(2 * time.Second)
 		return
 	}
@@ -1411,7 +1410,7 @@ func main() {
 	log.Println("Сверни это окно (НЕ закрывай), чтобы оверлей работал в фоне.")
 
 	if cw, _, _ := procGetConsoleWindow.Call(); cw != 0 {
-		procShowWindow.Call(cw, 6 /* SW_MINIMIZE */)
+		procShowWindow.Call(cw, SW_HIDE)
 	}
 
 	soundsDir := filepath.Join(exeDir(), "sounds")
