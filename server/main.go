@@ -119,6 +119,9 @@ var (
 
 	clientLogsMu sync.Mutex
 	clientLogs   []string
+
+	donateCooldownMu sync.Mutex
+	lastDonateByIP   = make(map[string]time.Time)
 )
 
 func convertToWav(srcPath, key string) string {
@@ -573,6 +576,24 @@ func main() {
 			return
 		}
 
+		clientIP := r.Header.Get("X-Forwarded-For")
+		if clientIP == "" {
+			clientIP = r.RemoteAddr
+		} else {
+			clientIP = strings.Split(clientIP, ",")[0]
+		}
+		clientIP = strings.TrimSpace(clientIP)
+		donateCooldownMu.Lock()
+		if prev, ok := lastDonateByIP[clientIP]; ok {
+			if rem := 5*time.Second - time.Since(prev); rem > 0 {
+				donateCooldownMu.Unlock()
+				http.Error(w, fmt.Sprintf("Подожди ещё %d сек перед следующим донатом", int(rem.Seconds())+1), http.StatusTooManyRequests)
+				return
+			}
+		}
+		lastDonateByIP[clientIP] = time.Now()
+		donateCooldownMu.Unlock()
+
 		id := strconv.FormatInt(time.Now().UnixNano(), 36)
 		spokenText := fmt.Sprintf("%s задонатил %s. %s", req.Name, req.Amount, req.Message)
 
@@ -623,6 +644,24 @@ func main() {
 			http.Error(w, "Сообщение не может быть пустым", http.StatusBadRequest)
 			return
 		}
+
+		clientIP := r.Header.Get("X-Forwarded-For")
+		if clientIP == "" {
+			clientIP = r.RemoteAddr
+		} else {
+			clientIP = strings.Split(clientIP, ",")[0]
+		}
+		clientIP = strings.TrimSpace(clientIP)
+		donateCooldownMu.Lock()
+		if prev, ok := lastDonateByIP[clientIP]; ok {
+			if rem := 5*time.Second - time.Since(prev); rem > 0 {
+				donateCooldownMu.Unlock()
+				http.Error(w, fmt.Sprintf("Подожди ещё %d сек перед следующим донатом", int(rem.Seconds())+1), http.StatusTooManyRequests)
+				return
+			}
+		}
+		lastDonateByIP[clientIP] = time.Now()
+		donateCooldownMu.Unlock()
 
 		id := strconv.FormatInt(time.Now().UnixNano(), 36)
 		ev := DonateEvent{
@@ -816,6 +855,7 @@ form.addEventListener('submit', async (e) => {
   if (!dMsg) { btn.disabled = false; return; }
   statusEl.textContent = 'Генерируем озвучку...';
   statusEl.style.color = '#a8a8be';
+  let cooldownStarted = false;
   try {
     const res = await fetch('/api/donate', {
       method: 'POST',
@@ -832,11 +872,25 @@ form.addEventListener('submit', async (e) => {
     statusEl.textContent = '✅ Донат улетел на экран!';
     statusEl.style.color = '#4ade80';
     document.getElementById('message').value = '';
+    cooldownStarted = true;
+    let sec = 5;
+    btn.disabled = true;
+    btn.textContent = 'Подожди ' + sec + ' сек...';
+    const iv = setInterval(() => {
+      sec--;
+      if (sec <= 0) {
+        clearInterval(iv);
+        btn.disabled = false;
+        btn.textContent = mode === 'donate' ? 'Отправить на экран' : 'Отправить в чат';
+      } else {
+        btn.textContent = 'Подожди ' + sec + ' сек...';
+      }
+    }, 1000);
   } catch (err) {
     statusEl.textContent = '❌ Ошибка: ' + err.message;
     statusEl.style.color = '#f87171';
   } finally {
-    btn.disabled = false;
+    if (!cooldownStarted) btn.disabled = false;
   }
 });
 </script>
