@@ -47,12 +47,16 @@ type DonateEvent struct {
 }
 
 type AppConfig struct {
-	ScalePercent   int    `json:"scalePercent"`   // 60..160
-	OpacityPercent int    `json:"opacityPercent"` // 25..100
-	VolumePercent  int    `json:"volumePercent"`  // 0..100
-	Position       string `json:"position"`       // top-center, top-left, top-right, bottom-center
-	ChatEnabled    bool   `json:"chatEnabled"`
-	ChatPosition   string `json:"chatPosition"` // right-top, left-top, right-bottom, left-bottom
+	ScalePercent       int    `json:"scalePercent"`       // 60..160
+	OpacityPercent     int    `json:"opacityPercent"`     // 25..100
+	ChatOpacityPercent int    `json:"chatOpacityPercent"` // 25..100
+	VolumePercent      int    `json:"volumePercent"`      // 0..100
+	DonateSec          int    `json:"donateSec"`          // 3..15
+	ChatSec            int    `json:"chatSec"`            // 2..20
+	Position           string `json:"position"`           // top-center, top-left, top-right, bottom-center
+	ChatEnabled        bool   `json:"chatEnabled"`
+	ChatPosition       string `json:"chatPosition"` // right-top, left-top, right-bottom, left-bottom
+	Muted              bool   `json:"muted"`
 }
 
 const (
@@ -199,12 +203,16 @@ var (
 
 	cfgMu  sync.RWMutex
 	appCfg = AppConfig{
-		ScalePercent:   100,
-		OpacityPercent: 95,
-		VolumePercent:  100,
-		Position:       "top-center",
-		ChatEnabled:    true,
-		ChatPosition:   "right-top",
+		ScalePercent:       100,
+		OpacityPercent:     95,
+		ChatOpacityPercent: 85,
+		VolumePercent:      100,
+		DonateSec:          5,
+		ChatSec:            7,
+		Position:           "top-center",
+		ChatEnabled:        true,
+		ChatPosition:       "right-top",
+		Muted:              false,
 	}
 )
 
@@ -248,12 +256,16 @@ func loadConfig() {
 		return
 	}
 	var loaded struct {
-		ScalePercent   int    `json:"scalePercent"`
-		OpacityPercent int    `json:"opacityPercent"`
-		VolumePercent  int    `json:"volumePercent"`
-		Position       string `json:"position"`
-		ChatEnabled    *bool  `json:"chatEnabled"`
-		ChatPosition   string `json:"chatPosition"`
+		ScalePercent       int    `json:"scalePercent"`
+		OpacityPercent     int    `json:"opacityPercent"`
+		ChatOpacityPercent int    `json:"chatOpacityPercent"`
+		VolumePercent      int    `json:"volumePercent"`
+		DonateSec          int    `json:"donateSec"`
+		ChatSec            int    `json:"chatSec"`
+		Position           string `json:"position"`
+		ChatEnabled        *bool  `json:"chatEnabled"`
+		ChatPosition       string `json:"chatPosition"`
+		Muted              bool   `json:"muted"`
 	}
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return
@@ -265,8 +277,17 @@ func loadConfig() {
 	if loaded.OpacityPercent >= 25 && loaded.OpacityPercent <= 100 {
 		appCfg.OpacityPercent = loaded.OpacityPercent
 	}
+	if loaded.ChatOpacityPercent >= 25 && loaded.ChatOpacityPercent <= 100 {
+		appCfg.ChatOpacityPercent = loaded.ChatOpacityPercent
+	}
 	if loaded.VolumePercent >= 0 && loaded.VolumePercent <= 100 {
 		appCfg.VolumePercent = loaded.VolumePercent
+	}
+	if loaded.DonateSec >= 3 && loaded.DonateSec <= 15 {
+		appCfg.DonateSec = loaded.DonateSec
+	}
+	if loaded.ChatSec >= 2 && loaded.ChatSec <= 20 {
+		appCfg.ChatSec = loaded.ChatSec
 	}
 	if loaded.Position != "" {
 		appCfg.Position = loaded.Position
@@ -277,6 +298,7 @@ func loadConfig() {
 	if loaded.ChatPosition != "" {
 		appCfg.ChatPosition = loaded.ChatPosition
 	}
+	appCfg.Muted = loaded.Muted
 	cfgMu.Unlock()
 }
 
@@ -291,10 +313,25 @@ func saveConfig(c AppConfig) {
 	} else if c.OpacityPercent > 100 {
 		c.OpacityPercent = 100
 	}
+	if c.ChatOpacityPercent < 25 {
+		c.ChatOpacityPercent = 25
+	} else if c.ChatOpacityPercent > 100 {
+		c.ChatOpacityPercent = 100
+	}
 	if c.VolumePercent < 0 {
 		c.VolumePercent = 0
 	} else if c.VolumePercent > 100 {
 		c.VolumePercent = 100
+	}
+	if c.DonateSec < 3 {
+		c.DonateSec = 3
+	} else if c.DonateSec > 15 {
+		c.DonateSec = 15
+	}
+	if c.ChatSec < 2 {
+		c.ChatSec = 2
+	} else if c.ChatSec > 20 {
+		c.ChatSec = 20
 	}
 	if c.Position == "" {
 		c.Position = "top-center"
@@ -393,7 +430,7 @@ func applyChatGeometry(hwnd uintptr, show bool) {
 	w, h := scaledChatDims(c)
 	x, y := calcChatPos(c, w, h)
 
-	alpha := byte(c.OpacityPercent * 255 / 100)
+	alpha := byte(c.ChatOpacityPercent * 255 / 100)
 	procSetLayeredWindowAttrs.Call(hwnd, colorKey, uintptr(alpha), LWA_COLORKEY|LWA_ALPHA)
 
 	flags := uintptr(0x0010)
@@ -498,17 +535,22 @@ func handleChatMessage(name, message string) {
 	gen := chatTimerGen
 	chatMu.Unlock()
 
-	if getConfig().ChatEnabled && chatHwnd != 0 {
+	cfg := getConfig()
+	if cfg.ChatEnabled && chatHwnd != 0 {
 		procPostMessageW.Call(chatHwnd, WM_APP_SHOW, 0, 0)
-		go func(myGen uint64) {
-			time.Sleep(7 * time.Second)
+		sec := cfg.ChatSec
+		if sec < 2 {
+			sec = 7
+		}
+		go func(myGen uint64, waitSec int) {
+			time.Sleep(time.Duration(waitSec) * time.Second)
 			chatMu.Lock()
 			stillSame := chatTimerGen == myGen
 			chatMu.Unlock()
 			if stillSame && chatHwnd != 0 {
 				procPostMessageW.Call(chatHwnd, WM_APP_HIDE, 0, 0)
 			}
-		}(gen)
+		}(gen, sec)
 	}
 }
 
@@ -911,7 +953,11 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			curMessage = ev.Message
 			stateMu.Unlock()
 
-			vol := getConfig().VolumePercent
+			cfgNow := getConfig()
+			vol := cfgNow.VolumePercent
+			if cfgNow.Muted {
+				vol = 0
+			}
 			startTime := time.Now()
 			if mainHwnd != 0 {
 				procPostMessageW.Call(mainHwnd, WM_APP_SHOW, 0, 0)
@@ -922,9 +968,13 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 				playWavFileSync(wavPath, vol)
 			}
 
+			minDur := time.Duration(cfgNow.DonateSec) * time.Second
+			if minDur < 3*time.Second {
+				minDur = 5 * time.Second
+			}
 			elapsed := time.Since(startTime)
-			if elapsed < 5*time.Second {
-				time.Sleep(5*time.Second - elapsed)
+			if elapsed < minDur {
+				time.Sleep(minDur - elapsed)
 			}
 
 			if mainHwnd != 0 {
@@ -1215,6 +1265,12 @@ func startLocalUI(queue chan DonateEvent) {
 			return
 		}
 		tier := r.URL.Query().Get("tier")
+		if tier == "chat" {
+			handleChatMessage("Тест", "Проверка мини-чата поверх игры!")
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"ok":true}`)
+			return
+		}
 		soundKey := "worms_start"
 		amt := "1000"
 		switch tier {
@@ -1532,21 +1588,36 @@ const settingsPageHTML = `<!DOCTYPE html>
       <input type="range" id="vol" min="0" max="100" value="100" oninput="volVal.textContent=this.value+'%'" onchange="saveCfg()">
     </div>
     <div class="row">
-      <label>Размер баннера <span id="scaleVal">100%</span></label>
+      <label><span style="color:#d0d0e0;font-weight:400;"><input type="checkbox" id="muted" onchange="saveCfg()"> Режим без звука (только текст, без аудио)</span></label>
+    </div>
+    <div class="row">
+      <label>Размер баннера и чата <span id="scaleVal">100%</span></label>
       <input type="range" id="scale" min="60" max="160" step="5" value="100" oninput="scaleVal.textContent=this.value+'%'" onchange="saveCfg()">
     </div>
     <div class="row">
-      <label>Прозрачность баннера <span id="opVal">95%</span></label>
+      <label>Прозрачность баннера доната <span id="opVal">95%</span></label>
       <input type="range" id="op" min="25" max="100" step="5" value="95" oninput="opVal.textContent=this.value+'%'" onchange="saveCfg()">
     </div>
     <div class="row">
-      <label>Позиция на экране</label>
+      <label>Время показа доната (минимум) <span id="donSecVal">5 сек</span></label>
+      <input type="range" id="donSec" min="3" max="15" step="1" value="5" oninput="donSecVal.textContent=this.value+' сек'" onchange="saveCfg()">
+    </div>
+    <div class="row">
+      <label>Позиция доната</label>
       <select id="pos" onchange="saveCfg()">
         <option value="top-center">Сверху по центру</option>
         <option value="top-left">Сверху слева</option>
         <option value="top-right">Сверху справа</option>
         <option value="bottom-center">Снизу по центру</option>
       </select>
+    </div>
+    <div class="row">
+      <label>Прозрачность мини-чата <span id="chatOpVal">85%</span></label>
+      <input type="range" id="chatOp" min="25" max="100" step="5" value="85" oninput="chatOpVal.textContent=this.value+'%'" onchange="saveCfg()">
+    </div>
+    <div class="row">
+      <label>Время показа сообщения чата <span id="chatSecVal">7 сек</span></label>
+      <input type="range" id="chatSec" min="2" max="20" step="1" value="7" oninput="chatSecVal.textContent=this.value+' сек'" onchange="saveCfg()">
     </div>
     <div class="row" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
       <label style="margin:0;cursor:pointer;"><input type="checkbox" id="chatEn" checked onchange="saveCfg()"> Показывать мини-чат поверх игры</label>
@@ -1561,6 +1632,7 @@ const settingsPageHTML = `<!DOCTYPE html>
       <button class="btn" onclick="testDonate('1000')">Тест 1000</button>
       <button class="btn" onclick="testDonate('5000')">Тест 5000</button>
       <button class="btn" onclick="testDonate('10000')">Тест 10000</button>
+      <button class="btn sec" onclick="testDonate('chat')">Тест чата</button>
     </div>
   </div>
 
@@ -1633,11 +1705,18 @@ async function refresh() {
     if (!cfgLoaded && d.config) {
       document.getElementById('vol').value = d.config.volumePercent;
       document.getElementById('volVal').textContent = d.config.volumePercent + '%';
+      document.getElementById('muted').checked = !!d.config.muted;
       document.getElementById('scale').value = d.config.scalePercent;
       document.getElementById('scaleVal').textContent = d.config.scalePercent + '%';
       document.getElementById('op').value = d.config.opacityPercent;
       document.getElementById('opVal').textContent = d.config.opacityPercent + '%';
+      document.getElementById('donSec').value = d.config.donateSec || 5;
+      document.getElementById('donSecVal').textContent = (d.config.donateSec || 5) + ' сек';
       document.getElementById('pos').value = d.config.position || 'top-center';
+      document.getElementById('chatOp').value = d.config.chatOpacityPercent || 85;
+      document.getElementById('chatOpVal').textContent = (d.config.chatOpacityPercent || 85) + '%';
+      document.getElementById('chatSec').value = d.config.chatSec || 7;
+      document.getElementById('chatSecVal').textContent = (d.config.chatSec || 7) + ' сек';
       document.getElementById('chatEn').checked = d.config.chatEnabled !== false;
       document.getElementById('chatPos').value = d.config.chatPosition || 'right-top';
       cfgLoaded = true;
@@ -1661,9 +1740,13 @@ async function saveCfg() {
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
       volumePercent: parseInt(document.getElementById('vol').value),
+      muted: document.getElementById('muted').checked,
       scalePercent: parseInt(document.getElementById('scale').value),
       opacityPercent: parseInt(document.getElementById('op').value),
+      donateSec: parseInt(document.getElementById('donSec').value),
       position: document.getElementById('pos').value,
+      chatOpacityPercent: parseInt(document.getElementById('chatOp').value),
+      chatSec: parseInt(document.getElementById('chatSec').value),
       chatEnabled: document.getElementById('chatEn').checked,
       chatPosition: document.getElementById('chatPos').value
     })
