@@ -301,34 +301,47 @@ func fetchGoogleTTS(id, text string) (string, error) {
 	return outMp3, nil
 }
 
-func buildDonationAudio(id, text string) (string, int, error) {
+func buildDonationAudioWithVoice(id, text, voiceMode string) (string, int, error) {
 	ttsAiff := filepath.Join(audioDir, id+"_tts.aiff")
+	ttsEdge := filepath.Join(audioDir, id+"_edge.mp3")
 	ttsEspeak := filepath.Join(audioDir, id+"_espeak.wav")
 	finalWav := filepath.Join(audioDir, id+".wav")
 
 	defer os.Remove(ttsAiff)
+	defer os.Remove(ttsEdge)
 	defer os.Remove(ttsEspeak)
 
 	var srcForConv string
-	if _, err := exec.LookPath("say"); err == nil {
-		// macOS: fast local built-in 'say'
-		sayCmd := exec.Command("say", "-v", voice, "-o", ttsAiff, text)
-		if out, err := sayCmd.CombinedOutput(); err != nil {
-			return "", 0, fmt.Errorf("say failed: %v (%s)", err, string(out))
-		}
-		srcForConv = ttsAiff
-	} else {
-		// Linux / Render: Google TTS (chunked <=180 chars) -> fallback to built-in espeak-ng (~5MB)
-		if gttsFile, gErr := fetchGoogleTTS(id, text); gErr == nil {
-			defer os.Remove(gttsFile)
-			srcForConv = gttsFile
+	if voiceMode == "svetlana" {
+		edgeCmd := exec.Command("edge-tts", "--voice", "ru-RU-SvetlanaNeural", "--text", text, "--write-media", ttsEdge)
+		if out, err := edgeCmd.CombinedOutput(); err == nil {
+			srcForConv = ttsEdge
 		} else {
-			log.Printf("gtts failed, using espeak-ng fallback: %v", gErr)
-			esCmd := exec.Command("espeak-ng", "-v", "ru", "-w", ttsEspeak, text)
-			if eOut, eErr := esCmd.CombinedOutput(); eErr == nil {
-				srcForConv = ttsEspeak
+			log.Printf("edge-tts failed, falling back: %v (%s)", err, string(out))
+		}
+	}
+
+	if srcForConv == "" {
+		if _, err := exec.LookPath("say"); err == nil {
+			// macOS: fast local built-in 'say'
+			sayCmd := exec.Command("say", "-v", voice, "-o", ttsAiff, text)
+			if out, err := sayCmd.CombinedOutput(); err != nil {
+				return "", 0, fmt.Errorf("say failed: %v (%s)", err, string(out))
+			}
+			srcForConv = ttsAiff
+		} else {
+			// Linux / Render: Google TTS (chunked <=180 chars) -> fallback to built-in espeak-ng (~5MB)
+			if gttsFile, gErr := fetchGoogleTTS(id, text); gErr == nil {
+				defer os.Remove(gttsFile)
+				srcForConv = gttsFile
 			} else {
-				return "", 0, fmt.Errorf("all tts failed: %v (%s)", eErr, string(eOut))
+				log.Printf("gtts failed, using espeak-ng fallback: %v", gErr)
+				esCmd := exec.Command("espeak-ng", "-v", "ru", "-w", ttsEspeak, text)
+				if eOut, eErr := esCmd.CombinedOutput(); eErr == nil {
+					srcForConv = ttsEspeak
+				} else {
+					return "", 0, fmt.Errorf("all tts failed: %v (%s)", eErr, string(eOut))
+				}
 			}
 		}
 	}
@@ -401,6 +414,22 @@ func main() {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, "ok")
+	})
+
+	mux.HandleFunc("/api/tts", func(w http.ResponseWriter, r *http.Request) {
+		text := strings.TrimSpace(r.URL.Query().Get("text"))
+		voiceMode := strings.TrimSpace(r.URL.Query().Get("voice"))
+		if text == "" {
+			http.Error(w, "empty text", http.StatusBadRequest)
+			return
+		}
+		id := "tts_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		audioURL, _, err := buildDonationAudioWithVoice(id, text, voiceMode)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		http.ServeFile(w, r, filepath.Join(audioDir, strings.TrimPrefix(audioURL, "/audio/")))
 	})
 
 	mux.HandleFunc("/api/sounds", func(w http.ResponseWriter, r *http.Request) {
@@ -511,7 +540,7 @@ func main() {
 		spokenText := fmt.Sprintf("%s задонатил %s. %s", req.Name, req.Amount, req.Message)
 
 		soundKey := pickSoundKey(req.Sound, req.Amount)
-		audioURL, durationMs, err := buildDonationAudio(id, spokenText)
+		audioURL, durationMs, err := buildDonationAudioWithVoice(id, spokenText, "")
 		if err != nil {
 			log.Printf("Audio generation error: %v", err)
 			durationMs = 6000

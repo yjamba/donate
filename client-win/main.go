@@ -12,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,6 +58,7 @@ type AppConfig struct {
 	ChatEnabled        bool   `json:"chatEnabled"`
 	ChatPosition       string `json:"chatPosition"` // right-top, left-top, right-bottom, left-bottom
 	Muted              bool   `json:"muted"`
+	Voice              string `json:"voice"` // server, svetlana, irina
 }
 
 const (
@@ -76,6 +78,7 @@ const (
 
 	WM_DESTROY  = 0x0002
 	WM_PAINT    = 0x000F
+	WM_HOTKEY   = 0x0312
 	WM_APP      = 0x8000
 	WM_APP_SHOW = WM_APP + 1
 	WM_APP_HIDE = WM_APP + 2
@@ -128,6 +131,7 @@ var (
 	procTranslateMessage      = user32.NewProc("TranslateMessage")
 	procDispatchMessageW      = user32.NewProc("DispatchMessageW")
 	procPostMessageW          = user32.NewProc("PostMessageW")
+	procRegisterHotKey        = user32.NewProc("RegisterHotKey")
 	procPostQuitMessage       = user32.NewProc("PostQuitMessage")
 	procDrawTextW             = user32.NewProc("DrawTextW")
 
@@ -213,6 +217,7 @@ var (
 		ChatEnabled:        true,
 		ChatPosition:       "right-top",
 		Muted:              false,
+		Voice:              "server",
 	}
 )
 
@@ -227,6 +232,8 @@ var (
 	connServerURL string
 	recentLogs    []string
 	singleMutexH  uintptr
+	skipMu        sync.Mutex
+	skipCh        chan struct{}
 )
 
 type uiLogWriter struct{}
@@ -266,6 +273,7 @@ func loadConfig() {
 		ChatEnabled        *bool  `json:"chatEnabled"`
 		ChatPosition       string `json:"chatPosition"`
 		Muted              bool   `json:"muted"`
+		Voice              string `json:"voice"`
 	}
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return
@@ -299,6 +307,9 @@ func loadConfig() {
 		appCfg.ChatPosition = loaded.ChatPosition
 	}
 	appCfg.Muted = loaded.Muted
+	if loaded.Voice != "" {
+		appCfg.Voice = loaded.Voice
+	}
 	cfgMu.Unlock()
 }
 
@@ -338,6 +349,9 @@ func saveConfig(c AppConfig) {
 	}
 	if c.ChatPosition == "" {
 		c.ChatPosition = "right-top"
+	}
+	if c.Voice == "" {
+		c.Voice = "server"
 	}
 
 	cfgMu.Lock()
@@ -452,6 +466,9 @@ func chatWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case WM_APP_HIDE:
 		procShowWindow.Call(hwnd, SW_HIDE)
+		return 0
+	case WM_HOTKEY:
+		triggerSkip()
 		return 0
 	case WM_PAINT:
 		var ps PAINTSTRUCT
@@ -569,6 +586,9 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case WM_APP_HIDE:
 		procShowWindow.Call(hwnd, SW_HIDE)
+		return 0
+	case WM_HOTKEY:
+		triggerSkip()
 		return 0
 	case WM_PAINT:
 		var ps PAINTSTRUCT
@@ -935,17 +955,79 @@ func playAlertSoundSync(soundKey string, volumePercent int) {
 	}
 }
 
+func generateIrinaTTS(text, id string) (string, error) {
+	tmpPath := filepath.Join(os.TempDir(), "donate_irina_"+id+".wav")
+	psScript := `Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; try { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Female, [System.Speech.Synthesis.VoiceAge]::Adult, 0, [System.Globalization.CultureInfo]::GetCultureInfo('ru-RU')) } catch {}; $s.SetOutputToWaveFile($env:DONATE_TTS_OUT); $s.Speak($env:DONATE_TTS_TEXT); $s.Dispose()`
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", psScript)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	cmd.Env = append(os.Environ(), "DONATE_TTS_TEXT="+text, "DONATE_TTS_OUT="+tmpPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("irina tts failed: %v (%s)", err, string(out))
+	}
+	return tmpPath, nil
+}
+
 func stopWav() {
 	procPlaySoundW.Call(0, 0, 0)
+	mciExec("stop customalert")
+	mciExec("close customalert")
+}
+
+func triggerSkip() {
+	skipMu.Lock()
+	if skipCh != nil {
+		select {
+		case skipCh <- struct{}{}:
+		default:
+		}
+	}
+	skipMu.Unlock()
+	stopWav()
+	if mainHwnd != 0 {
+		procPostMessageW.Call(mainHwnd, WM_APP_HIDE, 0, 0)
+	}
+	log.Println("⏭️ Донат пропущен (скип)")
+}
+
+func isSkipped(ch chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 func workerLoop(flagServer string, queue chan DonateEvent) {
 	go func() {
 		for ev := range queue {
 			baseURL := resolveServerURL(flagServer, false)
-			wavPath, err := downloadAudio(baseURL, ev.AudioURL, ev.ID)
-			if err != nil {
-				log.Printf("Download audio error: %v", err)
+			cfgNow := getConfig()
+			spokenText := fmt.Sprintf("%s задонатил %s. %s", ev.Name, ev.Amount, ev.Message)
+
+			var wavPath string
+			var err error
+			if ev.ID != "startup" && !cfgNow.Muted {
+				switch cfgNow.Voice {
+				case "irina":
+					wavPath, err = generateIrinaTTS(spokenText, ev.ID)
+				case "svetlana":
+					ttsEndpoint := "/api/tts?voice=svetlana&text=" + url.QueryEscape(spokenText)
+					wavPath, err = downloadAudio(baseURL, ttsEndpoint, ev.ID)
+					if err != nil && ev.AudioURL != "" {
+						wavPath, err = downloadAudio(baseURL, ev.AudioURL, ev.ID)
+					}
+				default:
+					if ev.AudioURL != "" {
+						wavPath, err = downloadAudio(baseURL, ev.AudioURL, ev.ID)
+					} else if strings.HasPrefix(ev.ID, "test_") {
+						ttsEndpoint := "/api/tts?voice=server&text=" + url.QueryEscape(spokenText)
+						wavPath, err = downloadAudio(baseURL, ttsEndpoint, ev.ID)
+					}
+				}
+				if err != nil {
+					log.Printf("TTS audio error: %v", err)
+				}
 			}
 
 			stateMu.Lock()
@@ -953,18 +1035,22 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			curMessage = ev.Message
 			stateMu.Unlock()
 
-			cfgNow := getConfig()
 			vol := cfgNow.VolumePercent
 			if cfgNow.Muted {
 				vol = 0
 			}
+			curSkip := make(chan struct{}, 4)
+			skipMu.Lock()
+			skipCh = curSkip
+			skipMu.Unlock()
+
 			startTime := time.Now()
 			if mainHwnd != 0 {
 				procPostMessageW.Call(mainHwnd, WM_APP_SHOW, 0, 0)
 			}
 
 			playAlertSoundSync(ev.SoundKey, vol)
-			if wavPath != "" {
+			if wavPath != "" && !isSkipped(curSkip) {
 				playWavFileSync(wavPath, vol)
 			}
 
@@ -973,9 +1059,18 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 				minDur = 5 * time.Second
 			}
 			elapsed := time.Since(startTime)
-			if elapsed < minDur {
-				time.Sleep(minDur - elapsed)
+			if elapsed < minDur && !isSkipped(curSkip) {
+				select {
+				case <-curSkip:
+				case <-time.After(minDur - elapsed):
+				}
 			}
+
+			skipMu.Lock()
+			if skipCh == curSkip {
+				skipCh = nil
+			}
+			skipMu.Unlock()
 
 			if mainHwnd != 0 {
 				procPostMessageW.Call(mainHwnd, WM_APP_HIDE, 0, 0)
@@ -1259,6 +1354,16 @@ func startLocalUI(queue chan DonateEvent) {
 		fmt.Fprint(w, `{"ok":true}`)
 	})
 
+	mux.HandleFunc("/api/skip", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		triggerSkip()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+
 	mux.HandleFunc("/api/test", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -1483,6 +1588,8 @@ func main() {
 	alpha := byte(c.OpacityPercent * 255 / 100)
 	procSetLayeredWindowAttrs.Call(hwnd, colorKey, uintptr(alpha), LWA_COLORKEY|LWA_ALPHA)
 	procShowWindow.Call(hwnd, SW_HIDE)
+	// Global hotkey Ctrl+Shift+S (MOD_CONTROL|MOD_SHIFT = 0x0006, 'S' = 0x53) to skip current donation
+	procRegisterHotKey.Call(hwnd, 1, 0x0006, 0x53)
 
 	// Create secondary transparent click-through overlay window for mini-chat
 	chatClass := utf16Ptr("DonateChatWindowClass")
@@ -1588,6 +1695,14 @@ const settingsPageHTML = `<!DOCTYPE html>
       <input type="range" id="vol" min="0" max="100" value="100" oninput="volVal.textContent=this.value+'%'" onchange="saveCfg()">
     </div>
     <div class="row">
+      <label>Голос озвучки</label>
+      <select id="voice" onchange="saveCfg()">
+        <option value="server">Стандартный (с сервера — Google TTS)</option>
+        <option value="svetlana">Светлана (живой нейросетевой голос)</option>
+        <option value="irina">Ирина (встроенная в Windows, без интернета)</option>
+      </select>
+    </div>
+    <div class="row">
       <label><span style="color:#d0d0e0;font-weight:400;"><input type="checkbox" id="muted" onchange="saveCfg()"> Режим без звука (только текст, без аудио)</span></label>
     </div>
     <div class="row">
@@ -1633,6 +1748,7 @@ const settingsPageHTML = `<!DOCTYPE html>
       <button class="btn" onclick="testDonate('5000')">Тест 5000</button>
       <button class="btn" onclick="testDonate('10000')">Тест 10000</button>
       <button class="btn sec" onclick="testDonate('chat')">Тест чата</button>
+      <button class="btn sec" onclick="skipDonate()">⏭️ Скип (Ctrl+Shift+S)</button>
     </div>
   </div>
 
@@ -1705,6 +1821,7 @@ async function refresh() {
     if (!cfgLoaded && d.config) {
       document.getElementById('vol').value = d.config.volumePercent;
       document.getElementById('volVal').textContent = d.config.volumePercent + '%';
+      document.getElementById('voice').value = d.config.voice || 'server';
       document.getElementById('muted').checked = !!d.config.muted;
       document.getElementById('scale').value = d.config.scalePercent;
       document.getElementById('scaleVal').textContent = d.config.scalePercent + '%';
@@ -1740,6 +1857,7 @@ async function saveCfg() {
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
       volumePercent: parseInt(document.getElementById('vol').value),
+      voice: document.getElementById('voice').value,
       muted: document.getElementById('muted').checked,
       scalePercent: parseInt(document.getElementById('scale').value),
       opacityPercent: parseInt(document.getElementById('op').value),
@@ -1755,6 +1873,10 @@ async function saveCfg() {
 
 async function testDonate(tier) {
   await fetch('/api/test?tier=' + tier, {method: 'POST'});
+}
+
+async function skipDonate() {
+  await fetch('/api/skip', {method: 'POST'});
 }
 
 async function uploadSound(tier, input) {
