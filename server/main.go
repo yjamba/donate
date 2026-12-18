@@ -116,6 +116,9 @@ var (
 	sounds   []SoundItem
 	soundMap = make(map[string]SoundItem)
 	numRe    = regexp.MustCompile(`\d+`)
+
+	clientLogsMu sync.Mutex
+	clientLogs   []string
 )
 
 func convertToWav(srcPath, key string) string {
@@ -414,6 +417,40 @@ func main() {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, "ok")
+	})
+
+	mux.HandleFunc("/api/client-logs", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Lines []string `json:"lines"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Bad JSON", http.StatusBadRequest)
+			return
+		}
+		clientLogsMu.Lock()
+		clientLogs = append(clientLogs, req.Lines...)
+		if len(clientLogs) > 120 {
+			clientLogs = clientLogs[len(clientLogs)-120:]
+		}
+		clientLogsMu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+
+	mux.HandleFunc("/client-logs", func(w http.ResponseWriter, r *http.Request) {
+		clientLogsMu.Lock()
+		out := strings.Join(clientLogs, "\n")
+		clientLogsMu.Unlock()
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		if out == "" {
+			fmt.Fprint(w, "Логов от клиента пока нет.")
+			return
+		}
+		fmt.Fprint(w, out)
 	})
 
 	mux.HandleFunc("/api/tts", func(w http.ResponseWriter, r *http.Request) {

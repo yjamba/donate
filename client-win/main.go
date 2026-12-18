@@ -350,6 +350,7 @@ var (
 	connConnected bool
 	connServerURL string
 	recentLogs    []string
+	pendingLogs   []string
 	singleMutexH  uintptr
 	skipMu        sync.Mutex
 	skipCh        chan struct{}
@@ -364,6 +365,10 @@ func (uiLogWriter) Write(p []byte) (int, error) {
 		recentLogs = append(recentLogs, line)
 		if len(recentLogs) > 80 {
 			recentLogs = recentLogs[len(recentLogs)-80:]
+		}
+		pendingLogs = append(pendingLogs, line)
+		if len(pendingLogs) > 100 {
+			pendingLogs = pendingLogs[len(pendingLogs)-100:]
 		}
 		statusMu.Unlock()
 	}
@@ -1754,7 +1759,12 @@ func generatePiperTTS(text, id string) (string, error) {
 		return "", fmt.Errorf("модель %s не найдена", modelPath)
 	}
 	tmpPath := filepath.Join(os.TempDir(), "donate_piper_"+id+".wav")
-	cmd := exec.Command(piperExe, "--model", modelPath, "--output_file", tmpPath)
+	args := []string{"--model", modelPath, "--output_file", tmpPath}
+	espeakDir := filepath.Join(ttsDir, "espeak-ng-data")
+	if _, err := os.Stat(espeakDir); err == nil {
+		args = append(args, "--espeak_data", espeakDir)
+	}
+	cmd := exec.Command(piperExe, args...)
 	cmd.Dir = ttsDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	cmd.Stdin = strings.NewReader(text)
@@ -2140,6 +2150,29 @@ func applyGitHubUpdate(downloadURL string) error {
 	return nil
 }
 
+func logShipperLoop(flagServer string) {
+	client := &http.Client{Timeout: 8 * time.Second}
+	for {
+		time.Sleep(10 * time.Second)
+		statusMu.Lock()
+		if len(pendingLogs) == 0 {
+			statusMu.Unlock()
+			continue
+		}
+		batch := append([]string(nil), pendingLogs...)
+		pendingLogs = nil
+		statusMu.Unlock()
+
+		baseURL := resolveServerURL(flagServer, false)
+		body, _ := json.Marshal(map[string]any{"lines": batch})
+		resp, err := client.Post(baseURL+"/api/client-logs", "application/json", strings.NewReader(string(body)))
+		if err != nil {
+			continue
+		}
+		resp.Body.Close()
+	}
+}
+
 func autoUpdateLoop() {
 	if Version == "dev" {
 		return
@@ -2499,10 +2532,10 @@ func main() {
 
 	logFile, err := os.OpenFile(filepath.Join(os.TempDir(), "DonateOverlay.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err == nil {
-		log.SetOutput(io.MultiWriter(os.Stdout, logFile, uiLogWriter{}))
+		log.SetOutput(io.MultiWriter(uiLogWriter{}, logFile, os.Stdout))
 		defer logFile.Close()
 	} else {
-		log.SetOutput(io.MultiWriter(os.Stdout, uiLogWriter{}))
+		log.SetOutput(io.MultiWriter(uiLogWriter{}, os.Stdout))
 	}
 
 	log.Println("=== DonateOverlay запускается ===")
@@ -2615,6 +2648,7 @@ func main() {
 		DurationMs: 3500,
 	}
 	go workerLoop(*flagServer, queue)
+	go logShipperLoop(*flagServer)
 	go autoUpdateLoop()
 	startLocalUI(queue, !*flagSilent)
 
