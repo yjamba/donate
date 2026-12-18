@@ -8,6 +8,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"image"
+	"image/draw"
+	"image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"log"
 	"net"
@@ -73,6 +78,7 @@ type AppConfig struct {
 	GoalTitle          string `json:"goalTitle"`
 	GoalTarget         int64  `json:"goalTarget"`
 	GoalPosition       string `json:"goalPosition"`
+	BannerTheme        string `json:"bannerTheme"` // tiered, gold, neon
 }
 
 const (
@@ -150,6 +156,7 @@ var (
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	winmm    = syscall.NewLazyDLL("winmm.dll")
 	shell32  = syscall.NewLazyDLL("shell32.dll")
+	msimg32  = syscall.NewLazyDLL("msimg32.dll")
 
 	procGetSystemMetrics      = user32.NewProc("GetSystemMetrics")
 	procRegisterClassExW      = user32.NewProc("RegisterClassExW")
@@ -189,6 +196,10 @@ var (
 	procSetBkMode        = gdi32.NewProc("SetBkMode")
 	procSetTextColor     = gdi32.NewProc("SetTextColor")
 	procCreateFontW      = gdi32.NewProc("CreateFontW")
+	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
+	procDeleteDC         = gdi32.NewProc("DeleteDC")
+	procCreateDIBSection = gdi32.NewProc("CreateDIBSection")
+	procAlphaBlend       = msimg32.NewProc("AlphaBlend")
 
 	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
 	procGetConsoleWindow = kernel32.NewProc("GetConsoleWindow")
@@ -250,19 +261,48 @@ type NOTIFYICONDATAW struct {
 	SzTip            [128]uint16
 }
 
+type BITMAPINFOHEADER struct {
+	BiSize          uint32
+	BiWidth         int32
+	BiHeight        int32
+	BiPlanes        uint16
+	BiBitCount      uint16
+	BiCompression   uint32
+	BiSizeImage     uint32
+	BiXPelsPerMeter int32
+	BiYPelsPerMeter int32
+	BiClrUsed       uint32
+	BiClrImportant  uint32
+}
+
+type StickerFrame struct {
+	W, H  int32
+	BGRA  []byte
+	Delay time.Duration
+}
+
+var (
+	stickerMu     sync.Mutex
+	curFrames     []StickerFrame
+	curFrameIdx   int
+	stickerAnimGen uint64
+)
+
 type DonorStat struct {
 	Name   string `json:"name"`
 	Amount int64  `json:"amount"`
 }
 
 var (
-	stateMu    sync.Mutex
-	curHeader  string
-	curMessage string
-	mainHwnd   uintptr
-	chatHwnd   uintptr
-	goalHwnd   uintptr
-	localUIURL string
+	stateMu      sync.Mutex
+	curHeader    string
+	curMessage   string
+	curAmountNum int64
+	mainHwnd     uintptr
+	chatHwnd     uintptr
+	goalHwnd     uintptr
+	hAppIcon     uintptr
+	localUIURL   string
 
 	fadeMu        sync.Mutex
 	donateFadeGen uint64
@@ -296,6 +336,7 @@ var (
 		GoalTitle:          "На Аркану",
 		GoalTarget:         50000,
 		GoalPosition:       "left-top",
+		BannerTheme:        "tiered",
 	}
 )
 
@@ -358,6 +399,7 @@ func loadConfig() {
 		GoalTitle          string `json:"goalTitle"`
 		GoalTarget         int64  `json:"goalTarget"`
 		GoalPosition       string `json:"goalPosition"`
+		BannerTheme        string `json:"bannerTheme"`
 	}
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return
@@ -409,6 +451,9 @@ func loadConfig() {
 	}
 	if loaded.GoalPosition != "" {
 		appCfg.GoalPosition = loaded.GoalPosition
+	}
+	if loaded.BannerTheme != "" {
+		appCfg.BannerTheme = loaded.BannerTheme
 	}
 	cfgMu.Unlock()
 }
@@ -464,6 +509,9 @@ func saveConfig(c AppConfig) {
 	}
 	if c.GoalPosition == "" {
 		c.GoalPosition = "left-top"
+	}
+	if c.BannerTheme == "" {
+		c.BannerTheme = "tiered"
 	}
 
 	cfgMu.Lock()
@@ -523,7 +571,7 @@ func openSettingsBrowser() {
 	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", urlStr).Start()
 }
 
-func fadeWindow(hwnd uintptr, targetAlpha byte, show bool, genPtr *uint64) {
+func fadeWindow(hwnd uintptr, targetX, targetY, w, h int32, targetAlpha byte, show bool, genPtr *uint64) {
 	if hwnd == 0 {
 		return
 	}
@@ -533,11 +581,12 @@ func fadeWindow(hwnd uintptr, targetAlpha byte, show bool, genPtr *uint64) {
 	fadeMu.Unlock()
 
 	const steps = 10
-	const stepDelay = 25 * time.Millisecond
+	const stepDelay = 24 * time.Millisecond
+	const slideOffset = int32(24)
 
 	if show {
 		procSetLayeredWindowAttrs.Call(hwnd, colorKey, 0, LWA_COLORKEY|LWA_ALPHA)
-		procShowWindow.Call(hwnd, SW_SHOWNOACTIVATE)
+		procSetWindowPos.Call(hwnd, ^uintptr(0), uintptr(targetX), uintptr(targetY-slideOffset), uintptr(w), uintptr(h), 0x0050)
 		procUpdateWindow.Call(hwnd)
 		go func() {
 			for i := 1; i <= steps; i++ {
@@ -548,7 +597,9 @@ func fadeWindow(hwnd uintptr, targetAlpha byte, show bool, genPtr *uint64) {
 					return
 				}
 				a := byte(int(targetAlpha) * i / steps)
+				curY := targetY - slideOffset + (slideOffset * int32(i) / steps)
 				procSetLayeredWindowAttrs.Call(hwnd, colorKey, uintptr(a), LWA_COLORKEY|LWA_ALPHA)
+				procSetWindowPos.Call(hwnd, ^uintptr(0), uintptr(targetX), uintptr(curY), uintptr(w), uintptr(h), 0x0015 /* SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE */)
 				time.Sleep(stepDelay)
 			}
 		}()
@@ -562,7 +613,9 @@ func fadeWindow(hwnd uintptr, targetAlpha byte, show bool, genPtr *uint64) {
 					return
 				}
 				a := byte(int(targetAlpha) * i / steps)
+				curY := targetY - int32(14*(steps-i)/steps)
 				procSetLayeredWindowAttrs.Call(hwnd, colorKey, uintptr(a), LWA_COLORKEY|LWA_ALPHA)
+				procSetWindowPos.Call(hwnd, ^uintptr(0), uintptr(targetX), uintptr(curY), uintptr(w), uintptr(h), 0x0015)
 				time.Sleep(stepDelay)
 			}
 			fadeMu.Lock()
@@ -575,16 +628,23 @@ func fadeWindow(hwnd uintptr, targetAlpha byte, show bool, genPtr *uint64) {
 	}
 }
 
-func trayAdd(hwnd uintptr) {
-	var hIcon uintptr
+func loadAppIcon() uintptr {
+	if hAppIcon != 0 {
+		return hAppIcon
+	}
 	icoPath := filepath.Join(os.TempDir(), "donate_tray.ico")
 	if len(iconIcoBytes) > 0 && os.WriteFile(icoPath, iconIcoBytes, 0644) == nil {
 		// IMAGE_ICON = 1, LR_LOADFROMFILE = 0x0010, LR_DEFAULTSIZE = 0x0040
-		hIcon, _, _ = procLoadImageW.Call(0, uintptr(unsafe.Pointer(utf16Ptr(icoPath))), 1, 0, 0, 0x0050)
+		hAppIcon, _, _ = procLoadImageW.Call(0, uintptr(unsafe.Pointer(utf16Ptr(icoPath))), 1, 0, 0, 0x0050)
 	}
-	if hIcon == 0 {
-		hIcon, _, _ = procLoadIconW.Call(0, 32512 /* IDI_APPLICATION */)
+	if hAppIcon == 0 {
+		hAppIcon, _, _ = procLoadIconW.Call(0, 32512 /* IDI_APPLICATION */)
 	}
+	return hAppIcon
+}
+
+func trayAdd(hwnd uintptr) {
+	hIcon := loadAppIcon()
 	var nid NOTIFYICONDATAW
 	nid.CbSize = uint32(unsafe.Sizeof(nid))
 	nid.Hwnd = hwnd
@@ -710,14 +770,19 @@ func applyChatGeometry(hwnd uintptr, show bool) {
 func chatWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
 	case WM_APP_SHOW:
-		applyChatGeometry(hwnd, false)
+		c := getConfig()
+		w, h := scaledChatDims(c)
+		x, y := calcChatPos(c, w, h)
 		procInvalidateRect.Call(hwnd, 0, 1)
-		alpha := byte(getConfig().ChatOpacityPercent * 255 / 100)
-		fadeWindow(hwnd, alpha, true, &chatFadeGen)
+		alpha := byte(c.ChatOpacityPercent * 255 / 100)
+		fadeWindow(hwnd, x, y, w, h, alpha, true, &chatFadeGen)
 		return 0
 	case WM_APP_HIDE:
-		alpha := byte(getConfig().ChatOpacityPercent * 255 / 100)
-		fadeWindow(hwnd, alpha, false, &chatFadeGen)
+		c := getConfig()
+		w, h := scaledChatDims(c)
+		x, y := calcChatPos(c, w, h)
+		alpha := byte(c.ChatOpacityPercent * 255 / 100)
+		fadeWindow(hwnd, x, y, w, h, alpha, false, &chatFadeGen)
 		return 0
 	case WM_APP_REBIND:
 		applySkipHotkey(hwnd)
@@ -1028,17 +1093,206 @@ func applySkipHotkey(hwnd uintptr) {
 	procRegisterHotKey.Call(hwnd, 1, mod, vk)
 }
 
+func imageToPremulBGRA(img image.Image) (int32, int32, []byte) {
+	b := img.Bounds()
+	w := b.Dx()
+	h := b.Dy()
+	rgba := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(rgba, rgba.Bounds(), img, b.Min, draw.Src)
+	bgra := make([]byte, w*h*4)
+	for i := 0; i < w*h; i++ {
+		r := uint32(rgba.Pix[i*4+0])
+		g := uint32(rgba.Pix[i*4+1])
+		bl := uint32(rgba.Pix[i*4+2])
+		a := uint32(rgba.Pix[i*4+3])
+		// Premultiply for AlphaBlend
+		bgra[i*4+0] = byte((bl * a) / 255)
+		bgra[i*4+1] = byte((g * a) / 255)
+		bgra[i*4+2] = byte((r * a) / 255)
+		bgra[i*4+3] = byte(a)
+	}
+	return int32(w), int32(h), bgra
+}
+
+func findStickerPath(amount int64) string {
+	stickersDir := filepath.Join(exeDir(), "stickers")
+	tier := "1000"
+	if amount >= 10000 {
+		tier = "10000"
+	} else if amount >= 5000 {
+		tier = "5000"
+	}
+	exts := []string{".gif", ".png", ".jpg", ".jpeg"}
+	for _, ext := range exts {
+		p := filepath.Join(stickersDir, tier+ext)
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+func loadStickerFrames(path string) []StickerFrame {
+	if path == "" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	if strings.EqualFold(filepath.Ext(path), ".gif") {
+		g, err := gif.DecodeAll(f)
+		if err != nil || len(g.Image) == 0 {
+			return nil
+		}
+		canvas := image.NewRGBA(image.Rect(0, 0, g.Config.Width, g.Config.Height))
+		var frames []StickerFrame
+		for i, frame := range g.Image {
+			draw.Draw(canvas, frame.Bounds(), frame, frame.Bounds().Min, draw.Over)
+			w, h, bgra := imageToPremulBGRA(canvas)
+			d := time.Duration(g.Delay[i]*10) * time.Millisecond
+			if d < 30*time.Millisecond {
+				d = 80 * time.Millisecond
+			}
+			frames = append(frames, StickerFrame{W: w, H: h, BGRA: bgra, Delay: d})
+			if i < len(g.Disposal) && g.Disposal[i] == gif.DisposalBackground {
+				draw.Draw(canvas, frame.Bounds(), image.Transparent, image.Point{}, draw.Src)
+			}
+		}
+		return frames
+	}
+
+	img, _, err := image.Decode(f)
+	if err != nil {
+		return nil
+	}
+	w, h, bgra := imageToPremulBGRA(img)
+	return []StickerFrame{{W: w, H: h, BGRA: bgra, Delay: 0}}
+}
+
+func drawStickerFrame(hdc uintptr, dstX, dstY, dstSize int32, fr StickerFrame) {
+	if fr.W <= 0 || fr.H <= 0 || len(fr.BGRA) == 0 {
+		return
+	}
+	bmi := BITMAPINFOHEADER{
+		BiSize:        uint32(unsafe.Sizeof(BITMAPINFOHEADER{})),
+		BiWidth:       fr.W,
+		BiHeight:      -fr.H, // top-down DIB
+		BiPlanes:      1,
+		BiBitCount:    32,
+		BiCompression: 0,
+	}
+	var bitsPtr unsafe.Pointer
+	hBmp, _, _ := procCreateDIBSection.Call(hdc, uintptr(unsafe.Pointer(&bmi)), 0, uintptr(unsafe.Pointer(&bitsPtr)), 0, 0)
+	if hBmp == 0 || bitsPtr == nil {
+		return
+	}
+	defer procDeleteObject.Call(hBmp)
+
+	dstSlice := unsafe.Slice((*byte)(bitsPtr), len(fr.BGRA))
+	copy(dstSlice, fr.BGRA)
+
+	memDC, _, _ := procCreateCompatibleDC.Call(hdc)
+	if memDC == 0 {
+		return
+	}
+	defer procDeleteDC.Call(memDC)
+	oldBmp, _, _ := procSelectObject.Call(memDC, hBmp)
+	defer procSelectObject.Call(memDC, oldBmp)
+
+	// Keep aspect ratio inside dstSize x dstSize box
+	drawW, drawH := dstSize, dstSize
+	if fr.W > fr.H {
+		drawH = dstSize * fr.H / fr.W
+	} else if fr.H > fr.W {
+		drawW = dstSize * fr.W / fr.H
+	}
+	offX := dstX + (dstSize-drawW)/2
+	offY := dstY + (dstSize-drawH)/2
+
+	// BLENDFUNCTION: AC_SRC_OVER(0) | 0 | 255<<16 | AC_SRC_ALPHA(1)<<24 = 0x01FF0000
+	procAlphaBlend.Call(
+		hdc,
+		uintptr(offX), uintptr(offY), uintptr(drawW), uintptr(drawH),
+		memDC,
+		0, 0, uintptr(fr.W), uintptr(fr.H),
+		0x01FF0000,
+	)
+}
+
+func startStickerAnimation(amount int64) {
+	frames := loadStickerFrames(findStickerPath(amount))
+	stickerMu.Lock()
+	curFrames = frames
+	curFrameIdx = 0
+	stickerAnimGen++
+	gen := stickerAnimGen
+	stickerMu.Unlock()
+
+	if len(frames) > 1 {
+		go func() {
+			for {
+				stickerMu.Lock()
+				if stickerAnimGen != gen || len(curFrames) <= 1 {
+					stickerMu.Unlock()
+					return
+				}
+				delay := curFrames[curFrameIdx].Delay
+				curFrameIdx = (curFrameIdx + 1) % len(curFrames)
+				stickerMu.Unlock()
+
+				if mainHwnd != 0 {
+					procInvalidateRect.Call(mainHwnd, 0, 0)
+				}
+				time.Sleep(delay)
+			}
+		}()
+	}
+}
+
+func stopStickerAnimation() {
+	stickerMu.Lock()
+	stickerAnimGen++
+	curFrames = nil
+	curFrameIdx = 0
+	stickerMu.Unlock()
+}
+
+func bannerAccentColor(amount int64, theme string) uintptr {
+	switch theme {
+	case "gold":
+		return 0x0066D1FF // #FFD166
+	case "neon":
+		return 0x00FC84C0 // #C084FC
+	default: // tiered (Twitch-style)
+		if amount >= 10000 {
+			return 0x005E3FF4 // #F43F5E (crimson/red)
+		}
+		if amount >= 5000 {
+			return 0x0066D1FF // #FFD166 (gold)
+		}
+		return 0x00BFD42D // #2DD4BF (teal/turquoise)
+	}
+}
+
 func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
 	case WM_APP_SHOW:
-		applyWindowGeometry(hwnd, false)
+		c := getConfig()
+		w, h := scaledDims(c)
+		x, y := calcWindowPos(c, w, h)
 		procInvalidateRect.Call(hwnd, 0, 1)
-		alpha := byte(getConfig().OpacityPercent * 255 / 100)
-		fadeWindow(hwnd, alpha, true, &donateFadeGen)
+		alpha := byte(c.OpacityPercent * 255 / 100)
+		fadeWindow(hwnd, x, y, w, h, alpha, true, &donateFadeGen)
 		return 0
 	case WM_APP_HIDE:
-		alpha := byte(getConfig().OpacityPercent * 255 / 100)
-		fadeWindow(hwnd, alpha, false, &donateFadeGen)
+		c := getConfig()
+		w, h := scaledDims(c)
+		x, y := calcWindowPos(c, w, h)
+		alpha := byte(c.OpacityPercent * 255 / 100)
+		fadeWindow(hwnd, x, y, w, h, alpha, false, &donateFadeGen)
 		return 0
 	case WM_TRAY:
 		switch lParam {
@@ -1067,13 +1321,21 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		fullRect := RECT{Left: 0, Top: 0, Right: w, Bottom: h}
 		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&fullRect)), bgBrush)
 
-		// Draw dark card with gold border
+		stateMu.Lock()
+		hdr := curHeader
+		body := curMessage
+		amtNum := curAmountNum
+		stateMu.Unlock()
+
+		accent := bannerAccentColor(amtNum, c.BannerTheme)
+
+		// Draw dark card with tiered accent border
 		cardBrush, _, _ := procCreateSolidBrush.Call(0x001E1414)
 		penW := int32(3 * scale)
 		if penW < 2 {
 			penW = 2
 		}
-		goldPen, _, _ := procCreatePen.Call(0, uintptr(penW), 0x0066D1FF)
+		goldPen, _, _ := procCreatePen.Call(0, uintptr(penW), accent)
 		oldBrush, _, _ := procSelectObject.Call(hdc, cardBrush)
 		oldPen, _, _ := procSelectObject.Call(hdc, goldPen)
 		pad := int32(6 * scale)
@@ -1082,22 +1344,35 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 
 		procSetBkMode.Call(hdc, TRANSPARENT)
 
-		stateMu.Lock()
-		hdr := curHeader
-		body := curMessage
-		stateMu.Unlock()
+		// Draw custom sticker/GIF on the left side ONLY if user uploaded one
+		textLeft := int32(24 * scale)
+		stickerMu.Lock()
+		var activeFrame *StickerFrame
+		if len(curFrames) > 0 {
+			f := curFrames[curFrameIdx%len(curFrames)]
+			activeFrame = &f
+		}
+		stickerMu.Unlock()
 
-		hdrSize := int32(28 * scale)
+		if activeFrame != nil {
+			iconSz := int32(84 * scale)
+			iconX := int32(20 * scale)
+			iconY := (h - iconSz) / 2
+			drawStickerFrame(hdc, iconX, iconY, iconSz, *activeFrame)
+			textLeft = iconX + iconSz + int32(14*scale)
+		}
+
+		hdrSize := int32(27 * scale)
 		hdrFont, _, _ := procCreateFontW.Call(
 			uintptr(hdrSize), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0,
 			uintptr(unsafe.Pointer(utf16Ptr("Segoe UI"))),
 		)
 		oldFont, _, _ := procSelectObject.Call(hdc, hdrFont)
-		procSetTextColor.Call(hdc, 0x0066D1FF)
+		procSetTextColor.Call(hdc, accent)
 		hdrRect := RECT{
-			Left:   int32(24 * scale),
+			Left:   textLeft,
 			Top:    int32(22 * scale),
-			Right:  w - int32(24*scale),
+			Right:  w - int32(20*scale),
 			Bottom: int32(62 * scale),
 		}
 		hdrUTF16 := syscall.StringToUTF16(hdr)
@@ -1109,7 +1384,7 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			DT_CENTER|DT_NOPREFIX,
 		)
 
-		msgSize := int32(22 * scale)
+		msgSize := int32(21 * scale)
 		msgFont, _, _ := procCreateFontW.Call(
 			uintptr(msgSize), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0,
 			uintptr(unsafe.Pointer(utf16Ptr("Segoe UI"))),
@@ -1117,10 +1392,10 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		procSelectObject.Call(hdc, msgFont)
 		procSetTextColor.Call(hdc, 0x00FFFFFF)
 		msgRect := RECT{
-			Left:   int32(28 * scale),
+			Left:   textLeft,
 			Top:    int32(68 * scale),
-			Right:  w - int32(28*scale),
-			Bottom: h - int32(20*scale),
+			Right:  w - int32(20*scale),
+			Bottom: h - int32(18*scale),
 		}
 		msgUTF16 := syscall.StringToUTF16(body)
 		procDrawTextW.Call(
@@ -1497,6 +1772,7 @@ func triggerSkip() {
 	}
 	skipMu.Unlock()
 	stopWav()
+	stopStickerAnimation()
 	if mainHwnd != 0 {
 		procPostMessageW.Call(mainHwnd, WM_APP_HIDE, 0, 0)
 	}
@@ -1547,9 +1823,16 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 				}
 			}
 
+			cleaned := strings.ReplaceAll(ev.Amount, " ", "")
+			var parsedAmt int64
+			if m := numRe.FindString(cleaned); m != "" {
+				parsedAmt, _ = strconv.ParseInt(m, 10, 64)
+			}
+
 			stateMu.Lock()
 			curHeader = fmt.Sprintf("%s — %s", ev.Name, ev.Amount)
 			curMessage = ev.Message
+			curAmountNum = parsedAmt
 			stateMu.Unlock()
 
 			vol := cfgNow.VolumePercent
@@ -1562,6 +1845,7 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			skipMu.Unlock()
 
 			startTime := time.Now()
+			startStickerAnimation(parsedAmt)
 			if mainHwnd != 0 {
 				procPostMessageW.Call(mainHwnd, WM_APP_SHOW, 0, 0)
 			}
@@ -1592,6 +1876,7 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			if mainHwnd != 0 {
 				procPostMessageW.Call(mainHwnd, WM_APP_HIDE, 0, 0)
 			}
+			stopStickerAnimation()
 			stopWav()
 			if wavPath != "" {
 				_ = os.Remove(wavPath)
@@ -1899,16 +2184,25 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 		gCur := goalCurrent
 		goalMu.Unlock()
 
+		customStickers := map[string]string{}
+		for _, tier := range []string{"1000", "5000", "10000"} {
+			amtVal, _ := strconv.ParseInt(tier, 10, 64)
+			if p := findStickerPath(amtVal); p != "" {
+				customStickers[tier] = filepath.Base(p)
+			}
+		}
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"connected":    connected,
-			"serverUrl":    srvURL,
-			"config":       getConfig(),
-			"customSounds": custom,
-			"logs":         logsCopy,
-			"chat":         chatCopy,
-			"goalCurrent":  gCur,
-			"topDonors":    getTopDonors(),
+			"connected":      connected,
+			"serverUrl":      srvURL,
+			"config":         getConfig(),
+			"customSounds":   custom,
+			"customStickers": customStickers,
+			"logs":           logsCopy,
+			"chat":           chatCopy,
+			"goalCurrent":    gCur,
+			"topDonors":      getTopDonors(),
 		})
 	})
 
@@ -2046,6 +2340,58 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 		}
 
 		log.Printf("🎵 Загружен свой звук для %s: %s", tier, header.Filename)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+
+	mux.HandleFunc("/api/upload-sticker", func(w http.ResponseWriter, r *http.Request) {
+		tier := r.URL.Query().Get("tier")
+		if tier != "1000" && tier != "5000" && tier != "10000" {
+			http.Error(w, "Invalid tier", http.StatusBadRequest)
+			return
+		}
+		stickersDir := filepath.Join(exeDir(), "stickers")
+		_ = os.MkdirAll(stickersDir, 0755)
+		for _, ext := range []string{".gif", ".png", ".jpg", ".jpeg"} {
+			_ = os.Remove(filepath.Join(stickersDir, tier+ext))
+		}
+		if r.Method == http.MethodDelete {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"ok":true}`)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := r.ParseMultipartForm(20 << 20); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+
+		ext := strings.ToLower(filepath.Ext(header.Filename))
+		if ext != ".gif" && ext != ".png" && ext != ".jpg" && ext != ".jpeg" {
+			http.Error(w, "Поддерживаются только .gif, .png, .jpg", http.StatusBadRequest)
+			return
+		}
+		dstPath := filepath.Join(stickersDir, tier+ext)
+		dst, err := os.Create(dstPath)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer dst.Close()
+		if _, err := io.Copy(dst, file); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		log.Printf("🖼️ Загружен стикер/GIF для %s: %s", tier, header.Filename)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"ok":true}`)
 	})
@@ -2302,7 +2648,7 @@ const settingsPageHTML = `<!DOCTYPE html>
     <button class="tab active" onclick="showTab('ui', this)">Баннер и звук</button>
     <button class="tab" onclick="showTab('goal', this)">Цель и Топ</button>
     <button class="tab" onclick="showTab('chat', this)">Чат</button>
-    <button class="tab" onclick="showTab('sounds', this)">Свои звуки</button>
+    <button class="tab" onclick="showTab('sounds', this)">Звуки и GIF</button>
     <button class="tab" onclick="showTab('logs', this)">Логи</button>
     <button class="tab" onclick="showTab('update', this); checkUpd();">Обновления</button>
   </div>
@@ -2330,6 +2676,14 @@ const settingsPageHTML = `<!DOCTYPE html>
     <div class="row">
       <label>Прозрачность баннера доната <span id="opVal">95%</span></label>
       <input type="range" id="op" min="25" max="100" step="5" value="95" oninput="opVal.textContent=this.value+'%'" onchange="saveCfg()">
+    </div>
+    <div class="row">
+      <label>Тема рамки баннера</label>
+      <select id="bannerTheme" onchange="saveCfg()">
+        <option value="tiered">По сумме (1000 бирюза, 5000 золото, 10000+ красный)</option>
+        <option value="gold">Всегда золото</option>
+        <option value="neon">Неоновый фиолетовый</option>
+      </select>
     </div>
     <div class="row">
       <label>Время показа доната (минимум) <span id="donSecVal">5 сек</span></label>
@@ -2435,11 +2789,37 @@ const settingsPageHTML = `<!DOCTYPE html>
       </div>
     </div>
     <div class="sound-card">
-      <div class="sound-info"><b>От 10000</b><small id="lbl-10000">Стандартный (Артас)</small></div>
+      <div class="sound-info"><b>Звук от 10000</b><small id="lbl-10000">Стандартный (Артас)</small></div>
       <div class="btn-row">
         <input type="file" id="file-10000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('10000', this)">
         <button class="btn sec" onclick="document.getElementById('file-10000').click()">Выбрать файл</button>
         <button class="btn sec" onclick="resetSound('10000')">Сброс</button>
+      </div>
+    </div>
+
+    <div style="margin:18px 0 10px;font-size:14px;font-weight:700;color:#ffd166;">Стикер или GIF на баннере (по умолчанию пусто)</div>
+    <div class="sound-card">
+      <div class="sound-info"><b>Картинка / GIF от 1000</b><small id="stlbl-1000">Нет (только текст)</small></div>
+      <div class="btn-row">
+        <input type="file" id="stfile-1000" accept=".gif,.png,.jpg,.jpeg" style="display:none" onchange="uploadSticker('1000', this)">
+        <button class="btn sec" onclick="document.getElementById('stfile-1000').click()">Выбрать GIF/PNG</button>
+        <button class="btn sec" onclick="resetSticker('1000')">Убрать</button>
+      </div>
+    </div>
+    <div class="sound-card">
+      <div class="sound-info"><b>Картинка / GIF от 5000</b><small id="stlbl-5000">Нет (только текст)</small></div>
+      <div class="btn-row">
+        <input type="file" id="stfile-5000" accept=".gif,.png,.jpg,.jpeg" style="display:none" onchange="uploadSticker('5000', this)">
+        <button class="btn sec" onclick="document.getElementById('stfile-5000').click()">Выбрать GIF/PNG</button>
+        <button class="btn sec" onclick="resetSticker('5000')">Убрать</button>
+      </div>
+    </div>
+    <div class="sound-card">
+      <div class="sound-info"><b>Картинка / GIF от 10000</b><small id="stlbl-10000">Нет (только текст)</small></div>
+      <div class="btn-row">
+        <input type="file" id="stfile-10000" accept=".gif,.png,.jpg,.jpeg" style="display:none" onchange="uploadSticker('10000', this)">
+        <button class="btn sec" onclick="document.getElementById('stfile-10000').click()">Выбрать GIF/PNG</button>
+        <button class="btn sec" onclick="resetSticker('10000')">Убрать</button>
       </div>
     </div>
   </div>
@@ -2488,6 +2868,7 @@ async function refresh() {
       document.getElementById('scaleVal').textContent = d.config.scalePercent + '%';
       document.getElementById('op').value = d.config.opacityPercent;
       document.getElementById('opVal').textContent = d.config.opacityPercent + '%';
+      document.getElementById('bannerTheme').value = d.config.bannerTheme || 'tiered';
       document.getElementById('donSec').value = d.config.donateSec || 5;
       document.getElementById('donSecVal').textContent = (d.config.donateSec || 5) + ' сек';
       document.getElementById('pos').value = d.config.position || 'top-center';
@@ -2513,6 +2894,7 @@ async function refresh() {
     const def = {'1000':'Стандартный (Worms)','5000':'Стандартный (Worms)','10000':'Стандартный (Артас)'};
     for (const t of ['1000','5000','10000']) {
       document.getElementById('lbl-'+t).textContent = (d.customSounds && d.customSounds[t]) ? ('Свой: ' + d.customSounds[t]) : def[t];
+      document.getElementById('stlbl-'+t).textContent = (d.customStickers && d.customStickers[t]) ? ('Файл: ' + d.customStickers[t]) : 'Нет (только текст)';
     }
     const box = document.getElementById('logsBox');
     box.textContent = (d.logs || []).join('\n');
@@ -2533,6 +2915,7 @@ async function saveCfg() {
       muted: document.getElementById('muted').checked,
       scalePercent: parseInt(document.getElementById('scale').value),
       opacityPercent: parseInt(document.getElementById('op').value),
+      bannerTheme: document.getElementById('bannerTheme').value,
       donateSec: parseInt(document.getElementById('donSec').value),
       position: document.getElementById('pos').value,
       chatOpacityPercent: parseInt(document.getElementById('chatOp').value),
@@ -2574,6 +2957,20 @@ async function uploadSound(tier, input) {
 
 async function resetSound(tier) {
   await fetch('/api/upload-sound?tier=' + tier, {method: 'DELETE'});
+  refresh();
+}
+
+async function uploadSticker(tier, input) {
+  if (!input.files || !input.files[0]) return;
+  const fd = new FormData();
+  fd.append('file', input.files[0]);
+  await fetch('/api/upload-sticker?tier=' + tier, {method: 'POST', body: fd});
+  input.value = '';
+  refresh();
+}
+
+async function resetSticker(tier) {
+  await fetch('/api/upload-sticker?tier=' + tier, {method: 'DELETE'});
   refresh();
 }
 

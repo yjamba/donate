@@ -21,6 +21,11 @@ jobs:
         with:
           go-version: '1.23'
 
+      - name: Generate Windows .exe icon resource
+        run: |
+          go install github.com/akavel/rsrc@latest
+          "$(go env GOPATH)/bin/rsrc" -ico client-win/icon.ico -o client-win/rsrc_windows_amd64.syso
+
       - name: Build DonateOverlay.exe
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
