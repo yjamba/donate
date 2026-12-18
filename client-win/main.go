@@ -1130,13 +1130,15 @@ func applyGitHubUpdate(downloadURL string) error {
 		return fmt.Errorf("не удалось заменить exe: %v", err)
 	}
 
-	// Release single-instance mutex and schedule restart after 1s so port 17321 & mutex are free
+	// Release single-instance mutex and schedule restart via temp .bat (avoids cmd quote-escaping issues)
 	if singleMutexH != 0 {
 		procReleaseMutex.Call(singleMutexH)
 		procCloseHandle.Call(singleMutexH)
 	}
-	restartCmd := fmt.Sprintf(`ping 127.0.0.1 -n 2 >nul & start "" "%s"`, exePath)
-	_ = exec.Command("cmd", "/C", restartCmd).Start()
+	batPath := filepath.Join(os.TempDir(), "donate_restart.bat")
+	batContent := fmt.Sprintf("@echo off\r\nping 127.0.0.1 -n 2 >nul\r\nstart \"\" \"%s\"\r\ndel \"%%~f0\"\r\n", exePath)
+	_ = os.WriteFile(batPath, []byte(batContent), 0644)
+	_ = exec.Command("cmd", "/C", batPath).Start()
 	go func() {
 		time.Sleep(150 * time.Millisecond)
 		os.Exit(0)
