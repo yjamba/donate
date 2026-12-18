@@ -30,11 +30,13 @@ jobs:
 
       - name: Build DonateOverlay.exe
         shell: pwsh
+        env:
+          SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
         run: |
           $shortSha = "${{ github.sha }}".Substring(0, 7)
           $env:GOOS = "windows"
           $env:GOARCH = "amd64"
-          go build -ldflags="-H=windowsgui -s -w -X main.Version=$shortSha -X main.GistID=5038c2f1d9423b5dd695577d837853b3 -X main.GitHubRepo=${{ github.repository }}" -o DonateOverlay.exe ./client-win
+          go build -ldflags="-H=windowsgui -s -w -X main.Version=$shortSha -X main.GistID=5038c2f1d9423b5dd695577d837853b3 -X main.GitHubRepo=${{ github.repository }} -X main.DefaultSyncSecret=$env:SYNC_SECRET" -o DonateOverlay.exe ./client-win
 
       - name: Download Piper TTS for Windows installer
         shell: pwsh

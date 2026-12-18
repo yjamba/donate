@@ -34,10 +34,11 @@ import (
 
 // Compile-time configurable defaults via -ldflags
 var (
-	DefaultServerURL = "http://localhost:3000"
-	GistID           = ""
-	Version          = "dev"
-	GitHubRepo       = "yjamba/donate"
+	DefaultServerURL  = "http://localhost:3000"
+	DefaultSyncSecret = ""
+	GistID            = ""
+	Version           = "dev"
+	GitHubRepo        = "yjamba/donate"
 )
 
 //go:embed embedded_sounds/*.wav
@@ -2224,6 +2225,9 @@ func balanceSyncLoop(flagServer string) {
 	for {
 		baseURL := resolveServerURL(flagServer, false)
 		secret := strings.TrimSpace(getConfig().SyncSecret)
+		if secret == "" {
+			secret = strings.TrimSpace(DefaultSyncSecret)
+		}
 
 		req, err := http.NewRequest(http.MethodGet, baseURL+"/api/balances", nil)
 		if err == nil {
