@@ -1031,6 +1031,43 @@ func goalWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	return ret
 }
 
+type savedStats struct {
+	GoalCurrent int64            `json:"goalCurrent"`
+	TopDonors   map[string]int64 `json:"topDonors"`
+}
+
+func loadStats() {
+	data, err := os.ReadFile(filepath.Join(exeDir(), "stats.json"))
+	if err != nil {
+		return
+	}
+	var s savedStats
+	if json.Unmarshal(data, &s) != nil {
+		return
+	}
+	goalMu.Lock()
+	goalCurrent = s.GoalCurrent
+	if s.TopDonors != nil {
+		topDonors = s.TopDonors
+	}
+	goalMu.Unlock()
+}
+
+func saveStats() {
+	goalMu.Lock()
+	s := savedStats{
+		GoalCurrent: goalCurrent,
+		TopDonors:   make(map[string]int64, len(topDonors)),
+	}
+	for k, v := range topDonors {
+		s.TopDonors[k] = v
+	}
+	goalMu.Unlock()
+	if data, err := json.MarshalIndent(s, "", "  "); err == nil {
+		_ = os.WriteFile(filepath.Join(exeDir(), "stats.json"), data, 0644)
+	}
+}
+
 func recordDonationStats(name, amountStr string) {
 	cleaned := strings.ReplaceAll(amountStr, " ", "")
 	m := numRe.FindString(cleaned)
@@ -1047,6 +1084,7 @@ func recordDonationStats(name, amountStr string) {
 		topDonors[name] += val
 	}
 	goalMu.Unlock()
+	saveStats()
 	if goalHwnd != 0 && getConfig().GoalEnabled {
 		procPostMessageW.Call(goalHwnd, WM_APP_SHOW, 0, 0)
 	}
@@ -2278,6 +2316,8 @@ func balanceSyncLoop(flagServer string) {
 							saveLocalBalances(payload.Balances)
 						}
 					}
+				} else if resp.StatusCode == http.StatusForbidden {
+					log.Printf("⚠️ Синхронизация балансов отклонена (403): проверь SYNC_SECRET")
 				}
 				resp.Body.Close()
 			}
@@ -2434,6 +2474,7 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 		goalCurrent = 0
 		topDonors = make(map[string]int64)
 		goalMu.Unlock()
+		saveStats()
 		if goalHwnd != 0 {
 			procPostMessageW.Call(goalHwnd, WM_APP_SHOW, 0, 0)
 		}
@@ -2737,6 +2778,7 @@ func main() {
 	}
 
 	loadConfig()
+	loadStats()
 
 	logFile, err := os.OpenFile(filepath.Join(os.TempDir(), "DonateOverlay.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err == nil {

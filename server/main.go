@@ -120,6 +120,7 @@ type Viewer struct {
 	Coins         int64     `json:"coins"`
 	WatchSec      int       `json:"watchSec"`
 	LastHeartbeat time.Time `json:"-"`
+	Modified      bool      `json:"-"`
 }
 
 var (
@@ -734,6 +735,7 @@ func main() {
 					for v.WatchSec >= 300 {
 						v.WatchSec -= 300
 						v.Coins += 50
+						v.Modified = true
 						rewarded = true
 					}
 				}
@@ -894,7 +896,9 @@ func main() {
 				continue
 			}
 			if v, ok := viewers[id]; ok {
-				v.Coins = b.Coins
+				if !v.Modified {
+					v.Coins = b.Coins
+				}
 				if b.Name != "" {
 					v.Name = b.Name
 				}
@@ -952,6 +956,7 @@ func main() {
 		if v.Coins < 0 {
 			v.Coins = 0
 		}
+		v.Modified = true
 		updated := BalanceRecord{
 			ID:        v.ID,
 			Name:      v.Name,
@@ -1024,6 +1029,7 @@ func main() {
 				return
 			}
 			v.Coins -= cost
+			v.Modified = true
 			authMu.Unlock()
 		}
 
