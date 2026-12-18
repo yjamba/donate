@@ -16,7 +16,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +37,12 @@ var (
 
 //go:embed embedded_sounds/*.wav
 var embeddedSounds embed.FS
+
+//go:embed icon.ico
+var iconIcoBytes []byte
+
+//go:embed icon.png
+var iconPngBytes []byte
 
 type DonateEvent struct {
 	Type       string `json:"type"` // "donate" or "chat"
@@ -61,6 +69,10 @@ type AppConfig struct {
 	Voice              string `json:"voice"` // server, svetlana, irina
 	SkipHotkey         string `json:"skipHotkey"`
 	AutoUpdate         bool   `json:"autoUpdate"`
+	GoalEnabled        bool   `json:"goalEnabled"`
+	GoalTitle          string `json:"goalTitle"`
+	GoalTarget         int64  `json:"goalTarget"`
+	GoalPosition       string `json:"goalPosition"`
 }
 
 const (
@@ -85,6 +97,24 @@ const (
 	WM_APP_SHOW   = WM_APP + 1
 	WM_APP_HIDE   = WM_APP + 2
 	WM_APP_REBIND = WM_APP + 3
+	WM_TRAY       = WM_APP + 10
+
+	WM_LBUTTONUP    = 0x0202
+	WM_LBUTTONDBLCLK = 0x0203
+	WM_RBUTTONUP    = 0x0205
+
+	NIM_ADD    = 0x00000000
+	NIM_MODIFY = 0x00000001
+	NIM_DELETE = 0x00000002
+	NIF_MESSAGE = 0x00000001
+	NIF_ICON    = 0x00000002
+	NIF_TIP     = 0x00000004
+
+	MF_STRING    = 0x00000000
+	MF_CHECKED   = 0x00000008
+	MF_SEPARATOR = 0x00000800
+	TPM_RETURNCMD   = 0x0100
+	TPM_RIGHTBUTTON = 0x0002
 
 	SM_CXSCREEN = 0
 	SM_CYSCREEN = 1
@@ -110,6 +140,8 @@ const (
 	baseWinH  = 190
 	baseChatW = 380
 	baseChatH = 92
+	baseGoalW = 360
+	baseGoalH = 56
 )
 
 var (
@@ -117,6 +149,7 @@ var (
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	winmm    = syscall.NewLazyDLL("winmm.dll")
+	shell32  = syscall.NewLazyDLL("shell32.dll")
 
 	procGetSystemMetrics      = user32.NewProc("GetSystemMetrics")
 	procRegisterClassExW      = user32.NewProc("RegisterClassExW")
@@ -136,7 +169,16 @@ var (
 	procPostMessageW          = user32.NewProc("PostMessageW")
 	procRegisterHotKey        = user32.NewProc("RegisterHotKey")
 	procUnregisterHotKey      = user32.NewProc("UnregisterHotKey")
+	procLoadIconW             = user32.NewProc("LoadIconW")
+	procLoadImageW            = user32.NewProc("LoadImageW")
+	procCreatePopupMenu       = user32.NewProc("CreatePopupMenu")
+	procAppendMenuW           = user32.NewProc("AppendMenuW")
+	procTrackPopupMenu        = user32.NewProc("TrackPopupMenu")
+	procDestroyMenu           = user32.NewProc("DestroyMenu")
+	procSetForegroundWindow   = user32.NewProc("SetForegroundWindow")
+	procGetCursorPos          = user32.NewProc("GetCursorPos")
 	procPostQuitMessage       = user32.NewProc("PostQuitMessage")
+	procShellNotifyIconW      = shell32.NewProc("Shell_NotifyIconW")
 	procDrawTextW             = user32.NewProc("DrawTextW")
 
 	procCreateSolidBrush = gdi32.NewProc("CreateSolidBrush")
@@ -198,12 +240,38 @@ type PAINTSTRUCT struct {
 	RgbReserved [32]byte
 }
 
+type NOTIFYICONDATAW struct {
+	CbSize           uint32
+	Hwnd             uintptr
+	UID              uint32
+	UFlags           uint32
+	UCallbackMessage uint32
+	HIcon            uintptr
+	SzTip            [128]uint16
+}
+
+type DonorStat struct {
+	Name   string `json:"name"`
+	Amount int64  `json:"amount"`
+}
+
 var (
 	stateMu    sync.Mutex
 	curHeader  string
 	curMessage string
 	mainHwnd   uintptr
 	chatHwnd   uintptr
+	goalHwnd   uintptr
+	localUIURL string
+
+	fadeMu        sync.Mutex
+	donateFadeGen uint64
+	chatFadeGen   uint64
+
+	goalMu      sync.Mutex
+	goalCurrent int64
+	topDonors   = make(map[string]int64)
+	numRe       = regexp.MustCompile(`\d+`)
 
 	chatMu       sync.Mutex
 	chatMessages []ChatLine
@@ -224,6 +292,10 @@ var (
 		Voice:              "server",
 		SkipHotkey:         "F8",
 		AutoUpdate:         true,
+		GoalEnabled:        false,
+		GoalTitle:          "На Аркану",
+		GoalTarget:         50000,
+		GoalPosition:       "left-top",
 	}
 )
 
@@ -282,6 +354,10 @@ func loadConfig() {
 		Voice              string `json:"voice"`
 		SkipHotkey         string `json:"skipHotkey"`
 		AutoUpdate         *bool  `json:"autoUpdate"`
+		GoalEnabled        bool   `json:"goalEnabled"`
+		GoalTitle          string `json:"goalTitle"`
+		GoalTarget         int64  `json:"goalTarget"`
+		GoalPosition       string `json:"goalPosition"`
 	}
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return
@@ -323,6 +399,16 @@ func loadConfig() {
 	}
 	if loaded.AutoUpdate != nil {
 		appCfg.AutoUpdate = *loaded.AutoUpdate
+	}
+	appCfg.GoalEnabled = loaded.GoalEnabled
+	if loaded.GoalTitle != "" {
+		appCfg.GoalTitle = loaded.GoalTitle
+	}
+	if loaded.GoalTarget > 0 {
+		appCfg.GoalTarget = loaded.GoalTarget
+	}
+	if loaded.GoalPosition != "" {
+		appCfg.GoalPosition = loaded.GoalPosition
 	}
 	cfgMu.Unlock()
 }
@@ -370,6 +456,15 @@ func saveConfig(c AppConfig) {
 	if c.SkipHotkey == "" {
 		c.SkipHotkey = "F8"
 	}
+	if c.GoalTitle == "" {
+		c.GoalTitle = "На Аркану"
+	}
+	if c.GoalTarget <= 0 {
+		c.GoalTarget = 50000
+	}
+	if c.GoalPosition == "" {
+		c.GoalPosition = "left-top"
+	}
 
 	cfgMu.Lock()
 	appCfg = c
@@ -407,6 +502,145 @@ func calcWindowPos(c AppConfig, w, h int32) (int32, int32) {
 		return (screenW - w) / 2, screenH - h - 64
 	default: // top-center
 		return (screenW - w) / 2, margin
+	}
+}
+
+func openSettingsBrowser() {
+	urlStr := localUIURL
+	if urlStr == "" {
+		urlStr = "http://127.0.0.1:17321"
+	}
+	edgePaths := []string{
+		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
+		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
+	}
+	for _, ep := range edgePaths {
+		if _, err := os.Stat(ep); err == nil {
+			_ = exec.Command(ep, "--app="+urlStr).Start()
+			return
+		}
+	}
+	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", urlStr).Start()
+}
+
+func fadeWindow(hwnd uintptr, targetAlpha byte, show bool, genPtr *uint64) {
+	if hwnd == 0 {
+		return
+	}
+	fadeMu.Lock()
+	*genPtr++
+	myGen := *genPtr
+	fadeMu.Unlock()
+
+	const steps = 10
+	const stepDelay = 25 * time.Millisecond
+
+	if show {
+		procSetLayeredWindowAttrs.Call(hwnd, colorKey, 0, LWA_COLORKEY|LWA_ALPHA)
+		procShowWindow.Call(hwnd, SW_SHOWNOACTIVATE)
+		procUpdateWindow.Call(hwnd)
+		go func() {
+			for i := 1; i <= steps; i++ {
+				fadeMu.Lock()
+				ok := *genPtr == myGen
+				fadeMu.Unlock()
+				if !ok {
+					return
+				}
+				a := byte(int(targetAlpha) * i / steps)
+				procSetLayeredWindowAttrs.Call(hwnd, colorKey, uintptr(a), LWA_COLORKEY|LWA_ALPHA)
+				time.Sleep(stepDelay)
+			}
+		}()
+	} else {
+		go func() {
+			for i := steps - 1; i >= 0; i-- {
+				fadeMu.Lock()
+				ok := *genPtr == myGen
+				fadeMu.Unlock()
+				if !ok {
+					return
+				}
+				a := byte(int(targetAlpha) * i / steps)
+				procSetLayeredWindowAttrs.Call(hwnd, colorKey, uintptr(a), LWA_COLORKEY|LWA_ALPHA)
+				time.Sleep(stepDelay)
+			}
+			fadeMu.Lock()
+			ok := *genPtr == myGen
+			fadeMu.Unlock()
+			if ok {
+				procShowWindow.Call(hwnd, SW_HIDE)
+			}
+		}()
+	}
+}
+
+func trayAdd(hwnd uintptr) {
+	var hIcon uintptr
+	icoPath := filepath.Join(os.TempDir(), "donate_tray.ico")
+	if len(iconIcoBytes) > 0 && os.WriteFile(icoPath, iconIcoBytes, 0644) == nil {
+		// IMAGE_ICON = 1, LR_LOADFROMFILE = 0x0010, LR_DEFAULTSIZE = 0x0040
+		hIcon, _, _ = procLoadImageW.Call(0, uintptr(unsafe.Pointer(utf16Ptr(icoPath))), 1, 0, 0, 0x0050)
+	}
+	if hIcon == 0 {
+		hIcon, _, _ = procLoadIconW.Call(0, 32512 /* IDI_APPLICATION */)
+	}
+	var nid NOTIFYICONDATAW
+	nid.CbSize = uint32(unsafe.Sizeof(nid))
+	nid.Hwnd = hwnd
+	nid.UID = 1
+	nid.UFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+	nid.UCallbackMessage = WM_TRAY
+	nid.HIcon = hIcon
+	tip := syscall.StringToUTF16("DonateOverlay")
+	copy(nid.SzTip[:], tip)
+	procShellNotifyIconW.Call(NIM_ADD, uintptr(unsafe.Pointer(&nid)))
+}
+
+func trayRemove(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	var nid NOTIFYICONDATAW
+	nid.CbSize = uint32(unsafe.Sizeof(nid))
+	nid.Hwnd = hwnd
+	nid.UID = 1
+	procShellNotifyIconW.Call(NIM_DELETE, uintptr(unsafe.Pointer(&nid)))
+}
+
+func trayShowMenu(hwnd uintptr) {
+	menu, _, _ := procCreatePopupMenu.Call()
+	if menu == 0 {
+		return
+	}
+	defer procDestroyMenu.Call(menu)
+
+	procAppendMenuW.Call(menu, MF_STRING, 1001, uintptr(unsafe.Pointer(utf16Ptr("Открыть настройки"))))
+	muteFlags := uintptr(MF_STRING)
+	if getConfig().Muted {
+		muteFlags |= MF_CHECKED
+	}
+	procAppendMenuW.Call(menu, muteFlags, 1002, uintptr(unsafe.Pointer(utf16Ptr("Без звука (Мут)"))))
+	procAppendMenuW.Call(menu, MF_STRING, 1003, uintptr(unsafe.Pointer(utf16Ptr("Скипнуть донат"))))
+	procAppendMenuW.Call(menu, MF_SEPARATOR, 0, 0)
+	procAppendMenuW.Call(menu, MF_STRING, 1004, uintptr(unsafe.Pointer(utf16Ptr("Выход"))))
+
+	var pt POINT
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	procSetForegroundWindow.Call(hwnd)
+	cmd, _, _ := procTrackPopupMenu.Call(menu, TPM_RETURNCMD|TPM_RIGHTBUTTON, uintptr(pt.X), uintptr(pt.Y), 0, hwnd, 0)
+	switch cmd {
+	case 1001:
+		go openSettingsBrowser()
+	case 1002:
+		c := getConfig()
+		c.Muted = !c.Muted
+		saveConfig(c)
+	case 1003:
+		go triggerSkip()
+	case 1004:
+		trayRemove(hwnd)
+		os.Exit(0)
 	}
 }
 
@@ -476,13 +710,14 @@ func applyChatGeometry(hwnd uintptr, show bool) {
 func chatWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
 	case WM_APP_SHOW:
-		applyChatGeometry(hwnd, true)
+		applyChatGeometry(hwnd, false)
 		procInvalidateRect.Call(hwnd, 0, 1)
-		procShowWindow.Call(hwnd, SW_SHOWNOACTIVATE)
-		procUpdateWindow.Call(hwnd)
+		alpha := byte(getConfig().ChatOpacityPercent * 255 / 100)
+		fadeWindow(hwnd, alpha, true, &chatFadeGen)
 		return 0
 	case WM_APP_HIDE:
-		procShowWindow.Call(hwnd, SW_HIDE)
+		alpha := byte(getConfig().ChatOpacityPercent * 255 / 100)
+		fadeWindow(hwnd, alpha, false, &chatFadeGen)
 		return 0
 	case WM_APP_REBIND:
 		applySkipHotkey(hwnd)
@@ -596,6 +831,170 @@ func utf16Ptr(s string) *uint16 {
 	return p
 }
 
+func calcGoalPos(c AppConfig, w, h int32) (int32, int32) {
+	sw, _, _ := procGetSystemMetrics.Call(SM_CXSCREEN)
+	sh, _, _ := procGetSystemMetrics.Call(SM_CYSCREEN)
+	screenW := int32(sw)
+	screenH := int32(sh)
+	margin := int32(22)
+
+	switch c.GoalPosition {
+	case "right-top":
+		return screenW - w - margin, 28
+	case "left-bottom":
+		return margin, screenH - h - 72
+	case "right-bottom":
+		return screenW - w - margin, screenH - h - 72
+	default: // left-top
+		return margin, 28
+	}
+}
+
+func applyGoalGeometry() {
+	if goalHwnd == 0 {
+		return
+	}
+	c := getConfig()
+	w := int32(baseGoalW * c.ScalePercent / 100)
+	h := int32(baseGoalH * c.ScalePercent / 100)
+	x, y := calcGoalPos(c, w, h)
+	alpha := byte(c.OpacityPercent * 255 / 100)
+	procSetLayeredWindowAttrs.Call(goalHwnd, colorKey, uintptr(alpha), LWA_COLORKEY|LWA_ALPHA)
+	flags := uintptr(0x0010)
+	if c.GoalEnabled {
+		flags |= 0x0040
+	} else {
+		flags |= 0x0080
+	}
+	procSetWindowPos.Call(goalHwnd, ^uintptr(0), uintptr(x), uintptr(y), uintptr(w), uintptr(h), flags)
+	if c.GoalEnabled {
+		procInvalidateRect.Call(goalHwnd, 0, 1)
+		procUpdateWindow.Call(goalHwnd)
+	}
+}
+
+func goalWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	switch msg {
+	case WM_APP_SHOW:
+		applyGoalGeometry()
+		return 0
+	case WM_PAINT:
+		var ps PAINTSTRUCT
+		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+
+		c := getConfig()
+		w := int32(baseGoalW * c.ScalePercent / 100)
+		h := int32(baseGoalH * c.ScalePercent / 100)
+		scale := float64(c.ScalePercent) / 100.0
+
+		bgBrush, _, _ := procCreateSolidBrush.Call(colorKey)
+		fullRect := RECT{Left: 0, Top: 0, Right: w, Bottom: h}
+		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&fullRect)), bgBrush)
+
+		cardBrush, _, _ := procCreateSolidBrush.Call(0x001A1212)
+		borderPen, _, _ := procCreatePen.Call(0, 2, 0x0066D1FF)
+		oldBrush, _, _ := procSelectObject.Call(hdc, cardBrush)
+		oldPen, _, _ := procSelectObject.Call(hdc, borderPen)
+		procRoundRect.Call(hdc, 2, 2, uintptr(w-2), uintptr(h-2), 14, 14)
+
+		goalMu.Lock()
+		cur := goalCurrent
+		goalMu.Unlock()
+		target := c.GoalTarget
+		if target <= 0 {
+			target = 50000
+		}
+
+		// Progress bar track
+		pad := int32(10 * scale)
+		barTop := h - int32(18*scale)
+		barBot := h - int32(8*scale)
+		barW := w - pad*2
+		trackBrush, _, _ := procCreateSolidBrush.Call(0x00342828)
+		trackRect := RECT{Left: pad, Top: barTop, Right: w - pad, Bottom: barBot}
+		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&trackRect)), trackBrush)
+
+		fillW := int32(0)
+		if cur > 0 {
+			ratio := float64(cur) / float64(target)
+			if ratio > 1 {
+				ratio = 1
+			}
+			fillW = int32(float64(barW) * ratio)
+		}
+		if fillW > 0 {
+			fillBrush, _, _ := procCreateSolidBrush.Call(0x0066D1FF)
+			fillRect := RECT{Left: pad, Top: barTop, Right: pad + fillW, Bottom: barBot}
+			procFillRect.Call(hdc, uintptr(unsafe.Pointer(&fillRect)), fillBrush)
+			procDeleteObject.Call(fillBrush)
+		}
+
+		procSetBkMode.Call(hdc, TRANSPARENT)
+		fontSize := int32(17 * scale)
+		gFont, _, _ := procCreateFontW.Call(
+			uintptr(fontSize), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0,
+			uintptr(unsafe.Pointer(utf16Ptr("Segoe UI"))),
+		)
+		oldFont, _, _ := procSelectObject.Call(hdc, gFont)
+		procSetTextColor.Call(hdc, 0x00FFFFFF)
+		label := fmt.Sprintf("%s: %d / %d", c.GoalTitle, cur, target)
+		lblUTF16 := syscall.StringToUTF16(label)
+		rLbl := RECT{Left: pad, Top: int32(7 * scale), Right: w - pad, Bottom: barTop - 2}
+		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&lblUTF16[0])), uintptr(len(lblUTF16)-1), uintptr(unsafe.Pointer(&rLbl)), DT_CENTER|DT_NOPREFIX)
+
+		procSelectObject.Call(hdc, oldFont)
+		procSelectObject.Call(hdc, oldBrush)
+		procSelectObject.Call(hdc, oldPen)
+		procDeleteObject.Call(gFont)
+		procDeleteObject.Call(trackBrush)
+		procDeleteObject.Call(cardBrush)
+		procDeleteObject.Call(borderPen)
+		procDeleteObject.Call(bgBrush)
+
+		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		return 0
+	}
+	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+	return ret
+}
+
+func recordDonationStats(name, amountStr string) {
+	cleaned := strings.ReplaceAll(amountStr, " ", "")
+	m := numRe.FindString(cleaned)
+	if m == "" {
+		return
+	}
+	val, err := strconv.ParseInt(m, 10, 64)
+	if err != nil || val <= 0 {
+		return
+	}
+	goalMu.Lock()
+	goalCurrent += val
+	if name != "" {
+		topDonors[name] += val
+	}
+	goalMu.Unlock()
+	if goalHwnd != 0 && getConfig().GoalEnabled {
+		procPostMessageW.Call(goalHwnd, WM_APP_SHOW, 0, 0)
+	}
+}
+
+func getTopDonors() []DonorStat {
+	goalMu.Lock()
+	defer goalMu.Unlock()
+	list := make([]DonorStat, 0, len(topDonors))
+	for k, v := range topDonors {
+		list = append(list, DonorStat{Name: k, Amount: v})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].Amount > list[j].Amount
+	})
+	if len(list) > 10 {
+		list = list[:10]
+	}
+	return list
+}
+
 func applySkipHotkey(hwnd uintptr) {
 	if hwnd == 0 {
 		return
@@ -632,13 +1031,22 @@ func applySkipHotkey(hwnd uintptr) {
 func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
 	case WM_APP_SHOW:
-		applyWindowGeometry(hwnd, true)
+		applyWindowGeometry(hwnd, false)
 		procInvalidateRect.Call(hwnd, 0, 1)
-		procShowWindow.Call(hwnd, SW_SHOWNOACTIVATE)
-		procUpdateWindow.Call(hwnd)
+		alpha := byte(getConfig().OpacityPercent * 255 / 100)
+		fadeWindow(hwnd, alpha, true, &donateFadeGen)
 		return 0
 	case WM_APP_HIDE:
-		procShowWindow.Call(hwnd, SW_HIDE)
+		alpha := byte(getConfig().OpacityPercent * 255 / 100)
+		fadeWindow(hwnd, alpha, false, &donateFadeGen)
+		return 0
+	case WM_TRAY:
+		switch lParam {
+		case WM_LBUTTONUP, WM_LBUTTONDBLCLK:
+			go openSettingsBrowser()
+		case WM_RBUTTONUP:
+			trayShowMenu(hwnd)
+		}
 		return 0
 	case WM_APP_REBIND:
 		applySkipHotkey(hwnd)
@@ -1271,6 +1679,7 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 				handleChatMessage(ev.Name, ev.Message)
 			} else {
 				log.Printf("💸 Прилетел донат: %s (%s): %s", ev.Name, ev.Amount, ev.Message)
+				recordDonationStats(ev.Name, ev.Amount)
 				queue <- ev
 			}
 		}
@@ -1402,13 +1811,14 @@ func applyGitHubUpdate(downloadURL string) error {
 		return fmt.Errorf("не удалось заменить exe: %v", err)
 	}
 
-	// Release single-instance mutex and schedule restart via temp .bat (avoids cmd quote-escaping issues)
+	// Release single-instance mutex, remove tray icon, and schedule silent restart via temp .bat
+	trayRemove(mainHwnd)
 	if singleMutexH != 0 {
 		procReleaseMutex.Call(singleMutexH)
 		procCloseHandle.Call(singleMutexH)
 	}
 	batPath := filepath.Join(os.TempDir(), "donate_restart.bat")
-	batContent := fmt.Sprintf("@echo off\r\nping 127.0.0.1 -n 2 >nul\r\nstart \"\" \"%s\"\r\ndel \"%%~f0\"\r\n", exePath)
+	batContent := fmt.Sprintf("@echo off\r\nping 127.0.0.1 -n 2 >nul\r\nstart \"\" \"%s\" --silent\r\ndel \"%%~f0\"\r\n", exePath)
 	_ = os.WriteFile(batPath, []byte(batContent), 0644)
 	_ = exec.Command("cmd", "/C", batPath).Start()
 	go func() {
@@ -1442,7 +1852,7 @@ func autoUpdateLoop() {
 	}
 }
 
-func startLocalUI(queue chan DonateEvent) {
+func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 	ln, err := net.Listen("tcp", "127.0.0.1:17321")
 	if err != nil {
 		ln, err = net.Listen("tcp", "127.0.0.1:0")
@@ -1452,9 +1862,15 @@ func startLocalUI(queue chan DonateEvent) {
 		}
 	}
 	uiURL := "http://" + ln.Addr().String()
+	localUIURL = uiURL
 	log.Printf("⚙️  Панель настроек: %s", uiURL)
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("/icon.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		_, _ = w.Write(iconPngBytes)
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprint(w, settingsPageHTML)
@@ -1479,6 +1895,10 @@ func startLocalUI(queue chan DonateEvent) {
 		chatCopy := append([]ChatLine(nil), chatMessages...)
 		chatMu.Unlock()
 
+		goalMu.Lock()
+		gCur := goalCurrent
+		goalMu.Unlock()
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"connected":    connected,
@@ -1487,6 +1907,8 @@ func startLocalUI(queue chan DonateEvent) {
 			"customSounds": custom,
 			"logs":         logsCopy,
 			"chat":         chatCopy,
+			"goalCurrent":  gCur,
+			"topDonors":    getTopDonors(),
 		})
 	})
 
@@ -1503,6 +1925,25 @@ func startLocalUI(queue chan DonateEvent) {
 		saveConfig(c)
 		if mainHwnd != 0 {
 			procPostMessageW.Call(mainHwnd, WM_APP_REBIND, 0, 0)
+		}
+		if goalHwnd != 0 {
+			procPostMessageW.Call(goalHwnd, WM_APP_SHOW, 0, 0)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+
+	mux.HandleFunc("/api/goal/reset", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		goalMu.Lock()
+		goalCurrent = 0
+		topDonors = make(map[string]int64)
+		goalMu.Unlock()
+		if goalHwnd != 0 {
+			procPostMessageW.Call(goalHwnd, WM_APP_SHOW, 0, 0)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"ok":true}`)
@@ -1641,6 +2082,7 @@ func startLocalUI(queue chan DonateEvent) {
 		fmt.Fprint(w, `{"ok":true}`)
 		go func() {
 			time.Sleep(200 * time.Millisecond)
+			trayRemove(mainHwnd)
 			os.Exit(0)
 		}()
 	})
@@ -1649,27 +2091,20 @@ func startLocalUI(queue chan DonateEvent) {
 		_ = http.Serve(ln, mux)
 	}()
 
-	// Open settings UI in Edge app mode if installed, otherwise default browser
-	go func() {
-		time.Sleep(350 * time.Millisecond)
-		edgePaths := []string{
-			`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
-			`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
-		}
-		for _, ep := range edgePaths {
-			if _, err := os.Stat(ep); err == nil {
-				_ = exec.Command(ep, "--app="+uiURL).Start()
-				return
-			}
-		}
-		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", uiURL).Start()
-	}()
+	// Open settings UI in Edge app mode if requested (skipped on --silent auto-update restarts)
+	if openBrowser {
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			openSettingsBrowser()
+		}()
+	}
 }
 
 func main() {
 	runtime.LockOSThread()
 
 	flagServer := flag.String("server", "", "Override server URL")
+	flagSilent := flag.Bool("silent", false, "Do not open settings window on startup")
 	flag.Parse()
 
 	mHandle, _, mutexErr := procCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(utf16Ptr("DonateOverlaySingleInstanceMutex"))))
@@ -1743,6 +2178,33 @@ func main() {
 	procSetLayeredWindowAttrs.Call(hwnd, colorKey, uintptr(alpha), LWA_COLORKEY|LWA_ALPHA)
 	procShowWindow.Call(hwnd, SW_HIDE)
 	applySkipHotkey(hwnd)
+	trayAdd(hwnd)
+	defer trayRemove(hwnd)
+
+	// Create goal progress overlay window
+	goalClass := utf16Ptr("DonateGoalWindowClass")
+	goalWc := WNDCLASSEXW{
+		CbSize:        uint32(unsafe.Sizeof(WNDCLASSEXW{})),
+		LpfnWndProc:   syscall.NewCallback(goalWndProc),
+		HInstance:     hInst,
+		LpszClassName: goalClass,
+	}
+	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&goalWc)))
+	gw := int32(baseGoalW * c.ScalePercent / 100)
+	gh := int32(baseGoalH * c.ScalePercent / 100)
+	gx, gy := calcGoalPos(c, gw, gh)
+	gHwnd, _, _ := procCreateWindowExW.Call(
+		exStyle,
+		uintptr(unsafe.Pointer(goalClass)),
+		uintptr(unsafe.Pointer(utf16Ptr("DonateGoal"))),
+		WS_POPUP,
+		uintptr(gx), uintptr(gy), uintptr(gw), uintptr(gh),
+		0, 0, hInst, 0,
+	)
+	if gHwnd != 0 {
+		goalHwnd = gHwnd
+		applyGoalGeometry()
+	}
 
 	// Create secondary transparent click-through overlay window for mini-chat
 	chatClass := utf16Ptr("DonateChatWindowClass")
@@ -1779,7 +2241,7 @@ func main() {
 	}
 	go workerLoop(*flagServer, queue)
 	go autoUpdateLoop()
-	startLocalUI(queue)
+	startLocalUI(queue, !*flagSilent)
 
 	var msg MSG
 	for {
@@ -1798,6 +2260,7 @@ const settingsPageHTML = `<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DonateOverlay — Настройки</title>
+<link rel="icon" type="image/png" href="/icon.png">
 <style>
   * { box-sizing: border-box; font-family: "Segoe UI", system-ui, sans-serif; }
   body { margin: 0; background: #0e0e14; color: #f5f5f7; padding: 18px; }
@@ -1829,7 +2292,7 @@ const settingsPageHTML = `<!DOCTYPE html>
 <body>
 <div class="wrap">
   <div class="top">
-    <div class="title">⚙️ DonateOverlay</div>
+    <div class="title" style="display:flex;align-items:center;gap:10px;"><img src="/icon.png" alt="" style="width:28px;height:28px;border-radius:6px;object-fit:contain;"> DonateOverlay</div>
     <div style="display:flex;align-items:center;gap:8px;">
       <div class="badge" id="statusBadge">Проверка...</div>
       <button class="btn sec" style="padding:6px 10px;font-size:12px;" onclick="quitApp()">Выход</button>
@@ -1837,6 +2300,7 @@ const settingsPageHTML = `<!DOCTYPE html>
   </div>
   <div class="tabs">
     <button class="tab active" onclick="showTab('ui', this)">Баннер и звук</button>
+    <button class="tab" onclick="showTab('goal', this)">Цель и Топ</button>
     <button class="tab" onclick="showTab('chat', this)">Чат</button>
     <button class="tab" onclick="showTab('sounds', this)">Свои звуки</button>
     <button class="tab" onclick="showTab('logs', this)">Логи</button>
@@ -1918,6 +2382,34 @@ const settingsPageHTML = `<!DOCTYPE html>
       <button class="btn sec" onclick="testDonate('chat')">Тест чата</button>
       <button class="btn sec" id="skipBtn" onclick="skipDonate()">⏭️ Скип (F8)</button>
     </div>
+  </div>
+
+  <div class="panel" id="tab-goal">
+    <div class="row">
+      <label><span style="color:#d0d0e0;font-weight:400;"><input type="checkbox" id="goalEn" onchange="saveCfg()"> Показывать полоску цели поверх игры</span></label>
+    </div>
+    <div class="row" style="display:flex;gap:10px;">
+      <div style="flex:2;">
+        <label>Название цели</label>
+        <input type="text" id="goalTitle" value="На Аркану" maxlength="40" onchange="saveCfg()" style="width:100%;padding:10px;background:#101018;border:1px solid #2f2f45;color:#fff;border-radius:8px;">
+      </div>
+      <div style="flex:1;">
+        <label>Сумма цели</label>
+        <input type="number" id="goalTarget" value="50000" min="100" onchange="saveCfg()" style="width:100%;padding:10px;background:#101018;border:1px solid #2f2f45;color:#fff;border-radius:8px;">
+      </div>
+    </div>
+    <div class="row" style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+      <select id="goalPos" onchange="saveCfg()" style="flex:1;">
+        <option value="left-top">Полоска: Слева сверху</option>
+        <option value="right-top">Полоска: Справа сверху</option>
+        <option value="left-bottom">Полоска: Слева снизу</option>
+        <option value="right-bottom">Полоска: Справа снизу</option>
+      </select>
+      <button class="btn sec" onclick="resetGoal()">Сбросить сбор и топ</button>
+    </div>
+    <div class="row" style="font-size:14px;color:#ffd166;font-weight:700;">Собрано за сессию: <span id="goalCurVal">0</span></div>
+    <div style="font-size:13px;color:#a8a8be;margin-bottom:6px;">Топ донатеров за сессию:</div>
+    <pre id="topBox" style="height:150px;"></pre>
   </div>
 
   <div class="panel" id="tab-chat">
@@ -2008,8 +2500,16 @@ async function refresh() {
       document.getElementById('skipKey').value = d.config.skipHotkey || 'F8';
       document.getElementById('skipBtn').textContent = '⏭️ Скип (' + (d.config.skipHotkey || 'F8') + ')';
       document.getElementById('autoUpd').checked = d.config.autoUpdate !== false;
+      document.getElementById('goalEn').checked = !!d.config.goalEnabled;
+      document.getElementById('goalTitle').value = d.config.goalTitle || 'На Аркану';
+      document.getElementById('goalTarget').value = d.config.goalTarget || 50000;
+      document.getElementById('goalPos').value = d.config.goalPosition || 'left-top';
       cfgLoaded = true;
     }
+    document.getElementById('goalCurVal').textContent = (d.goalCurrent || 0) + ' / ' + (d.config ? (d.config.goalTarget || 50000) : 50000);
+    document.getElementById('topBox').textContent = (d.topDonors && d.topDonors.length)
+      ? d.topDonors.map((x, i) => (i+1) + '. ' + x.name + ' — ' + x.amount).join('\n')
+      : 'Пока донатов не было...';
     const def = {'1000':'Стандартный (Worms)','5000':'Стандартный (Worms)','10000':'Стандартный (Артас)'};
     for (const t of ['1000','5000','10000']) {
       document.getElementById('lbl-'+t).textContent = (d.customSounds && d.customSounds[t]) ? ('Свой: ' + d.customSounds[t]) : def[t];
@@ -2040,10 +2540,19 @@ async function saveCfg() {
       chatEnabled: document.getElementById('chatEn').checked,
       chatPosition: document.getElementById('chatPos').value,
       skipHotkey: document.getElementById('skipKey').value,
-      autoUpdate: document.getElementById('autoUpd').checked
+      autoUpdate: document.getElementById('autoUpd').checked,
+      goalEnabled: document.getElementById('goalEn').checked,
+      goalTitle: document.getElementById('goalTitle').value,
+      goalTarget: parseInt(document.getElementById('goalTarget').value) || 50000,
+      goalPosition: document.getElementById('goalPos').value
     })
   });
   document.getElementById('skipBtn').textContent = '⏭️ Скип (' + document.getElementById('skipKey').value + ')';
+}
+
+async function resetGoal() {
+  await fetch('/api/goal/reset', {method: 'POST'});
+  refresh();
 }
 
 async function testDonate(tier) {
