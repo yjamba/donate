@@ -14,7 +14,7 @@ go build -o dist/donate-server ./server
 
 echo "🪟 Собираем Windows оверлей (dist/DonateOverlay.exe)..."
 GOOS=windows GOARCH=amd64 go build \
-  -ldflags="-H=windowsgui -s -w -X main.DefaultServerURL=${SERVER_URL} -X main.GistID=${GIST_ID}" \
+  -ldflags="-s -w -X main.DefaultServerURL=${SERVER_URL} -X main.GistID=${GIST_ID}" \
   -o dist/DonateOverlay.exe ./client-win
 
 ls -lh dist/

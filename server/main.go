@@ -650,7 +650,7 @@ const sendPageHTML = `<!DOCTYPE html>
       <textarea id="message" placeholder="Пиши сюда что-нибудь смешное..." maxlength="250"></textarea>
     </div>
     <div id="chatFields" style="display:none;">
-      <div class="chat-log" id="chatLog"></div>
+      <div class="chat-log" id="chatLog"><div id="chatEmpty" style="color:#6b6b84;font-size:13px;">История чата (пока пусто — сообщения появятся здесь)...</div></div>
       <label>Сообщение в чат (Enter — отправить)</label>
       <input type="text" id="chatMsg" placeholder="Напиши в чат без звука..." maxlength="200">
     </div>
@@ -684,6 +684,8 @@ function switchTab(m, el) {
 }
 
 function appendChat(name, msg) {
+  const empty = document.getElementById('chatEmpty');
+  if (empty) empty.remove();
   const div = document.createElement('div');
   div.className = 'chat-line';
   const b = document.createElement('b');

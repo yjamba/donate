@@ -137,6 +137,7 @@ var (
 	procCreateFontW      = gdi32.NewProc("CreateFontW")
 
 	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
+	procGetConsoleWindow = kernel32.NewProc("GetConsoleWindow")
 	procCreateMutexW     = kernel32.NewProc("CreateMutexW")
 	procReleaseMutex     = kernel32.NewProc("ReleaseMutex")
 	procCloseHandle      = kernel32.NewProc("CloseHandle")
@@ -1408,6 +1409,10 @@ func main() {
 
 	log.Println("=== DonateOverlay запускается ===")
 	log.Println("Сверни это окно (НЕ закрывай), чтобы оверлей работал в фоне.")
+
+	if cw, _, _ := procGetConsoleWindow.Call(); cw != 0 {
+		procShowWindow.Call(cw, 6 /* SW_MINIMIZE */)
+	}
 
 	soundsDir := filepath.Join(exeDir(), "sounds")
 	if os.MkdirAll(soundsDir, 0755) == nil {
