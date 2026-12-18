@@ -1748,6 +1748,36 @@ func playAlertSoundSkippable(soundKey string, volumePercent int, skip chan struc
 	}
 }
 
+var piperFixOnce sync.Once
+
+func sanitizePiperConfig(jsonPath string) {
+	data, err := os.ReadFile(jsonPath)
+	if err != nil {
+		return
+	}
+	var root map[string]any
+	if err := json.Unmarshal(data, &root); err != nil {
+		return
+	}
+	pmap, ok := root["phoneme_id_map"].(map[string]any)
+	if !ok {
+		return
+	}
+	changed := false
+	for k := range pmap {
+		if len([]rune(k)) > 1 {
+			delete(pmap, k)
+			changed = true
+		}
+	}
+	if changed {
+		if out, err := json.MarshalIndent(root, "", "  "); err == nil {
+			_ = os.WriteFile(jsonPath, out, 0644)
+			log.Println("🔧 Исправлен конфиг Piper (удалены многосимвольные фонемы)")
+		}
+	}
+}
+
 func generatePiperTTS(text, id string) (string, error) {
 	ttsDir := filepath.Join(exeDir(), "tts")
 	piperExe := filepath.Join(ttsDir, "piper.exe")
@@ -1758,6 +1788,9 @@ func generatePiperTTS(text, id string) (string, error) {
 	if _, err := os.Stat(modelPath); err != nil {
 		return "", fmt.Errorf("модель %s не найдена", modelPath)
 	}
+	piperFixOnce.Do(func() {
+		sanitizePiperConfig(modelPath + ".json")
+	})
 	tmpPath := filepath.Join(os.TempDir(), "donate_piper_"+id+".wav")
 	args := []string{"--model", modelPath, "--output_file", tmpPath}
 	espeakDir := filepath.Join(ttsDir, "espeak-ng-data")
