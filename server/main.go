@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -110,6 +112,15 @@ func (b *Broker) Poll(since int64) (int64, []DonateEvent, <-chan struct{}) {
 	return b.seq, out, b.notify
 }
 
+type Viewer struct {
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	AvatarURL     string    `json:"avatarUrl"`
+	Coins         int64     `json:"coins"`
+	WatchSec      int       `json:"watchSec"`
+	LastHeartbeat time.Time `json:"-"`
+}
+
 var (
 	audioDir string
 	voice    string
@@ -122,6 +133,16 @@ var (
 
 	donateCooldownMu sync.Mutex
 	lastDonateByIP   = make(map[string]time.Time)
+
+	authMu          sync.Mutex
+	discordClientID string
+	discordSecret   string
+	sessions        = make(map[string]string)  // sessionToken -> discordUserID
+	viewers         = make(map[string]*Viewer) // discordUserID -> Viewer
+	oauthStates     = make(map[string]time.Time)
+
+	overlayMu       sync.Mutex
+	lastOverlayPoll time.Time
 )
 
 func convertToWav(srcPath, key string) string {
@@ -141,9 +162,9 @@ func loadSounds(baseDir string) {
 		path      string
 		minAmount int
 	}{
-		{"worms_start", "Worms — Dobry początek (от 1000)", filepath.Join(baseDir, "worms-dobry-poczatek.mp3"), 1000},
-		{"worms_thanks", "Worms — Wielkie dzięki (от 5000)", filepath.Join(baseDir, "wielkie-dzieki-worms.mp3"), 5000},
-		{"artas", "Артас — Быть принцем (от 10000)", filepath.Join(baseDir, "artas_-_byt_princem_ne_tak_uzh_legko.mp3"), 10000},
+		{"worms_start", "Worms — Dobry początek", filepath.Join(baseDir, "worms-dobry-poczatek.mp3"), 1000},
+		{"worms_thanks", "Worms — Wielkie dzięki", filepath.Join(baseDir, "wielkie-dzieki-worms.mp3"), 5000},
+		{"artas", "Артас — Быть принцем", filepath.Join(baseDir, "artas_-_byt_princem_ne_tak_uzh_legko.mp3"), 10000},
 	}
 
 	// Also scan baseDir/sounds/ if it exists and baseDir isn't already sounds/
@@ -378,6 +399,53 @@ func buildDonationAudioWithVoice(id, text, voiceMode string) (string, int, error
 	return "/audio/" + id + ".wav", durationMs, nil
 }
 
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func discordEnabled() bool {
+	return discordClientID != "" && discordSecret != ""
+}
+
+func getBaseURL(r *http.Request) string {
+	if u := strings.TrimSpace(os.Getenv("PUBLIC_URL")); u != "" {
+		return strings.TrimRight(u, "/")
+	}
+	proto := r.Header.Get("X-Forwarded-Proto")
+	if proto == "" {
+		if strings.HasPrefix(r.Host, "localhost") || strings.HasPrefix(r.Host, "127.0.0.1") {
+			proto = "http"
+		} else {
+			proto = "https"
+		}
+	}
+	return proto + "://" + r.Host
+}
+
+func getSessionViewer(r *http.Request) *Viewer {
+	c, err := r.Cookie("donate_session")
+	if err != nil || c.Value == "" {
+		return nil
+	}
+	authMu.Lock()
+	defer authMu.Unlock()
+	uid, ok := sessions[c.Value]
+	if !ok {
+		return nil
+	}
+	return viewers[uid]
+}
+
+func isStreamLive() bool {
+	overlayMu.Lock()
+	defer overlayMu.Unlock()
+	return !lastOverlayPoll.IsZero() && time.Since(lastOverlayPoll) < 60*time.Second
+}
+
+var strictDigitsRe = regexp.MustCompile(`^[1-9][0-9]{0,8}$`)
+
 func main() {
 	defaultPort := 3000
 	if p := os.Getenv("PORT"); p != "" {
@@ -386,6 +454,8 @@ func main() {
 		}
 	}
 	pinCode := strings.TrimSpace(os.Getenv("PIN_CODE"))
+	discordClientID = strings.TrimSpace(os.Getenv("DISCORD_CLIENT_ID"))
+	discordSecret = strings.TrimSpace(os.Getenv("DISCORD_CLIENT_SECRET"))
 
 	port := flag.Int("port", defaultPort, "HTTP port")
 	soundsBase := flag.String("sounds-dir", "..", "Base directory with sound files")
@@ -472,6 +542,208 @@ func main() {
 		http.ServeFile(w, r, filepath.Join(audioDir, strings.TrimPrefix(audioURL, "/audio/")))
 	})
 
+	mux.HandleFunc("/auth/discord", func(w http.ResponseWriter, r *http.Request) {
+		if !discordEnabled() {
+			http.Redirect(w, r, "/", http.StatusFound)
+			return
+		}
+		state := randomHex(16)
+		authMu.Lock()
+		oauthStates[state] = time.Now()
+		for k, t := range oauthStates {
+			if time.Since(t) > 10*time.Minute {
+				delete(oauthStates, k)
+			}
+		}
+		authMu.Unlock()
+
+		redirectURI := getBaseURL(r) + "/auth/discord/callback"
+		authURL := "https://discord.com/api/oauth2/authorize?client_id=" + url.QueryEscape(discordClientID) +
+			"&redirect_uri=" + url.QueryEscape(redirectURI) +
+			"&response_type=code&scope=identify&state=" + url.QueryEscape(state)
+		http.Redirect(w, r, authURL, http.StatusFound)
+	})
+
+	mux.HandleFunc("/auth/discord/callback", func(w http.ResponseWriter, r *http.Request) {
+		if !discordEnabled() {
+			http.Redirect(w, r, "/", http.StatusFound)
+			return
+		}
+		code := r.URL.Query().Get("code")
+		state := r.URL.Query().Get("state")
+		authMu.Lock()
+		_, validState := oauthStates[state]
+		delete(oauthStates, state)
+		authMu.Unlock()
+		if !validState || code == "" {
+			http.Error(w, "Недействительный OAuth2 state", http.StatusBadRequest)
+			return
+		}
+
+		redirectURI := getBaseURL(r) + "/auth/discord/callback"
+		form := url.Values{
+			"client_id":     {discordClientID},
+			"client_secret": {discordSecret},
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"redirect_uri":  {redirectURI},
+		}
+		resp, err := http.PostForm("https://discord.com/api/oauth2/token", form)
+		if err != nil {
+			http.Error(w, "Ошибка Discord token: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		var tok struct {
+			AccessToken string `json:"access_token"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&tok); err != nil || tok.AccessToken == "" {
+			http.Error(w, "Не удалось получить токен Discord", http.StatusBadGateway)
+			return
+		}
+
+		req, _ := http.NewRequest("GET", "https://discord.com/api/users/@me", nil)
+		req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+		uResp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			http.Error(w, "Ошибка профиля Discord: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer uResp.Body.Close()
+		var du struct {
+			ID         string `json:"id"`
+			Username   string `json:"username"`
+			GlobalName string `json:"global_name"`
+			Avatar     string `json:"avatar"`
+		}
+		if err := json.NewDecoder(uResp.Body).Decode(&du); err != nil || du.ID == "" {
+			http.Error(w, "Не удалось прочитать профиль Discord", http.StatusBadGateway)
+			return
+		}
+
+		displayName := du.GlobalName
+		if displayName == "" {
+			displayName = du.Username
+		}
+		avatarURL := ""
+		if du.Avatar != "" {
+			avatarURL = fmt.Sprintf("https://cdn.discordapp.com/avatars/%s/%s.png?size=64", du.ID, du.Avatar)
+		}
+
+		sessTok := randomHex(24)
+		authMu.Lock()
+		v, exists := viewers[du.ID]
+		if !exists {
+			v = &Viewer{
+				ID:    du.ID,
+				Coins: 100, // Стартовый бонус при первом входе
+			}
+			viewers[du.ID] = v
+		}
+		v.Name = displayName
+		v.AvatarURL = avatarURL
+		sessions[sessTok] = du.ID
+		authMu.Unlock()
+
+		http.SetCookie(w, &http.Cookie{
+			Name:     "donate_session",
+			Value:    sessTok,
+			Path:     "/",
+			MaxAge:   30 * 24 * 3600,
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+		})
+		http.Redirect(w, r, "/", http.StatusFound)
+	})
+
+	mux.HandleFunc("/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		if c, err := r.Cookie("donate_session"); err == nil && c.Value != "" {
+			authMu.Lock()
+			delete(sessions, c.Value)
+			authMu.Unlock()
+		}
+		http.SetCookie(w, &http.Cookie{Name: "donate_session", Value: "", Path: "/", MaxAge: -1})
+		http.Redirect(w, r, "/", http.StatusFound)
+	})
+
+	mux.HandleFunc("/api/me", func(w http.ResponseWriter, r *http.Request) {
+		v := getSessionViewer(r)
+		live := isStreamLive()
+		w.Header().Set("Content-Type", "application/json")
+		if v == nil {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"discordEnabled": discordEnabled(),
+				"loggedIn":       false,
+				"streamLive":     live,
+			})
+			return
+		}
+		authMu.Lock()
+		snap := *v
+		authMu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"discordEnabled": discordEnabled(),
+			"loggedIn":       true,
+			"streamLive":     live,
+			"user": map[string]any{
+				"id":              snap.ID,
+				"name":            snap.Name,
+				"avatarUrl":       snap.AvatarURL,
+				"coins":           snap.Coins,
+				"watchSec":        snap.WatchSec,
+				"nextRewardInSec": 300 - snap.WatchSec,
+			},
+		})
+	})
+
+	mux.HandleFunc("/api/viewer/heartbeat", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		v := getSessionViewer(r)
+		if v == nil {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		live := isStreamLive()
+		now := time.Now()
+		rewarded := false
+
+		authMu.Lock()
+		if live {
+			if !v.LastHeartbeat.IsZero() {
+				dt := int(now.Sub(v.LastHeartbeat).Seconds())
+				if dt > 45 {
+					dt = 45
+				}
+				if dt > 0 {
+					v.WatchSec += dt
+					for v.WatchSec >= 300 {
+						v.WatchSec -= 300
+						v.Coins += 50
+						rewarded = true
+					}
+				}
+			}
+			v.LastHeartbeat = now
+		} else {
+			v.LastHeartbeat = time.Time{}
+		}
+		coins := v.Coins
+		watchSec := v.WatchSec
+		authMu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"streamLive":      live,
+			"coins":           coins,
+			"watchSec":        watchSec,
+			"nextRewardInSec": 300 - watchSec,
+			"rewarded":        rewarded,
+		})
+	})
+
 	mux.HandleFunc("/api/sounds", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -481,6 +753,10 @@ func main() {
 	})
 
 	mux.HandleFunc("/poll", func(w http.ResponseWriter, r *http.Request) {
+		overlayMu.Lock()
+		lastOverlayPoll = time.Now()
+		overlayMu.Unlock()
+
 		sinceStr := r.URL.Query().Get("since")
 		since, _ := strconv.ParseInt(sinceStr, 10, 64)
 		// If client just started (since == -1), return current latest seq immediately
@@ -561,19 +837,49 @@ func main() {
 			http.Error(w, "Неверный PIN-код", http.StatusForbidden)
 			return
 		}
-
 		req.Name = strings.TrimSpace(req.Name)
 		req.Amount = strings.TrimSpace(req.Amount)
 		req.Message = strings.TrimSpace(req.Message)
+		if !strictDigitsRe.MatchString(req.Amount) {
+			http.Error(w, "Некорректная сумма: вводи только цифры от 1 (без минуса, пробелов и букв)", http.StatusBadRequest)
+			return
+		}
+		parsedAmt, err := strconv.ParseInt(req.Amount, 10, 64)
+		if err != nil || parsedAmt < 1 {
+			http.Error(w, "Некорректная сумма: вводи только цифры от 1", http.StatusBadRequest)
+			return
+		}
+
+		var v *Viewer
+		var cost int64
+		if discordEnabled() {
+			v = getSessionViewer(r)
+			if v == nil {
+				http.Error(w, "Сначала войди через Discord!", http.StatusUnauthorized)
+				return
+			}
+			req.Name = v.Name
+			cost = parsedAmt
+		}
+
 		if req.Name == "" {
 			req.Name = "Аноним"
-		}
-		if req.Amount == "" {
-			req.Amount = "1000"
 		}
 		if req.Message == "" {
 			http.Error(w, "Сообщение не может быть пустым", http.StatusBadRequest)
 			return
+		}
+
+		if v != nil {
+			authMu.Lock()
+			if v.Coins < cost {
+				have := v.Coins
+				authMu.Unlock()
+				http.Error(w, fmt.Sprintf("Не хватает монет! Нужно %d, у тебя %d", cost, have), http.StatusPaymentRequired)
+				return
+			}
+			v.Coins -= cost
+			authMu.Unlock()
 		}
 
 		clientIP := r.Header.Get("X-Forwarded-For")
@@ -634,6 +940,14 @@ func main() {
 		if pinCode != "" && strings.TrimSpace(req.Pin) != pinCode {
 			http.Error(w, "Неверный PIN-код", http.StatusForbidden)
 			return
+		}
+		if discordEnabled() {
+			v := getSessionViewer(r)
+			if v == nil {
+				http.Error(w, "Сначала войди через Discord!", http.StatusUnauthorized)
+				return
+			}
+			req.Name = v.Name
 		}
 		req.Name = strings.TrimSpace(req.Name)
 		req.Message = strings.TrimSpace(req.Message)
@@ -713,6 +1027,13 @@ const sendPageHTML = `<!DOCTYPE html>
   .chat-log { background: #101018; border: 1px solid #2f2f45; border-radius: 10px; padding: 10px 12px; height: 180px; overflow-y: auto; margin-bottom: 12px; font-size: 14px; }
   .chat-line { margin-bottom: 6px; line-height: 1.35; word-break: break-word; }
   .chat-line b { color: #ffd166; }
+  .user-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #101018; border: 1px solid #2f2f45; border-radius: 10px; padding: 10px 12px; margin-bottom: 14px; }
+  .user-left { display: flex; align-items: center; gap: 10px; }
+  .user-left img { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; background: #232334; }
+  .coins { color: #ffd166; font-weight: 700; font-size: 14px; }
+  .watch-hint { font-size: 11px; color: #a8a8be; margin-top: 2px; }
+  .discord-btn { display: block; width: 100%; text-align: center; text-decoration: none; padding: 13px; border-radius: 10px; font-weight: 700; font-size: 15px; background: #5865F2; color: #fff; margin-bottom: 10px; }
+  .discord-btn:hover { background: #4752C4; }
   button[type="submit"] {
     width: 100%; padding: 14px; border: none; border-radius: 10px; font-size: 16px; font-weight: 700;
     background: linear-gradient(135deg, #ffd166, #f77f00); color: #14141e; cursor: pointer; transition: transform .1s;
@@ -725,30 +1046,47 @@ const sendPageHTML = `<!DOCTYPE html>
 <body>
 <div class="card">
   <h1>💸 Донат стримеру Райымбечному</h1>
+  <div id="loginGate" style="display:none;">
+    <a href="/auth/discord" class="discord-btn">Войти через Discord</a>
+    <div style="text-align:center;font-size:12px;color:#a8a8be;">За каждые 5 минут просмотра стрима начисляется +50 монет</div>
+  </div>
+  <div id="userBar" class="user-box" style="display:none;">
+    <div class="user-left">
+      <img id="uAvatar" src="" alt="">
+      <div>
+        <div id="uName" style="font-weight:700;font-size:14px;">-</div>
+        <div class="watch-hint" id="uTimer">Загрузка...</div>
+      </div>
+    </div>
+    <div style="text-align:right;">
+      <div class="coins"><span id="uCoins">0</span> 🪙</div>
+      <a href="/auth/logout" style="font-size:11px;color:#a8a8be;text-decoration:none;">Выйти</a>
+    </div>
+  </div>
+  <div id="mainApp">
   <div class="tabs">
     <button type="button" class="tab active" onclick="switchTab('donate', this)">💸 Донат</button>
     <button type="button" class="tab" onclick="switchTab('chat', this)">💬 Чат</button>
   </div>
   <form id="form">
     <div class="row">
-      <div>
+      <div id="nickCol">
         <label>Твой ник</label>
         <input type="text" id="name" value="Зритель" maxlength="32" required>
       </div>
       <div id="amtCol">
-        <label>Сумма</label>
-        <input type="text" id="amount" value="1000" maxlength="20" required>
+        <label id="amtLabel">Сумма</label>
+        <input type="text" id="amount" inputmode="numeric" pattern="[1-9][0-9]*" value="1000" maxlength="9" required oninput="sanitizeAmount(this)">
       </div>
     </div>
     <div id="donateFields">
-      <div class="presets">
+      <div class="presets" id="presets">
         <button type="button" class="preset" onclick="setAmt('1000')">1000</button>
         <button type="button" class="preset" onclick="setAmt('5000')">5000</button>
         <button type="button" class="preset" onclick="setAmt('10000')">10000</button>
       </div>
-      <label>Звук уведомления</label>
+      <label>Музыка / звук уведомления</label>
       <select id="sound">
-        <option value="auto">Авто по сумме</option>
         <option value="none">Без звука (только озвучка)</option>
       </select>
       <label>Сообщение (озвучится голосом)</label>
@@ -766,6 +1104,7 @@ const sendPageHTML = `<!DOCTYPE html>
     <button type="submit" id="btn">Отправить на экран</button>
     <div class="status" id="status"></div>
   </form>
+  </div>
 </div>
 <script>
 const form = document.getElementById('form');
@@ -774,8 +1113,49 @@ const statusEl = document.getElementById('status');
 const soundEl = document.getElementById('sound');
 const chatLog = document.getElementById('chatLog');
 let mode = 'donate';
+let authEnabled = false;
+let cooldownActive = false;
 
-function setAmt(val) { document.getElementById('amount').value = val; }
+const amtEl = document.getElementById('amount');
+let presetsConfigured = false;
+
+function sanitizeAmount(el) {
+  const cleaned = String(el.value || '').replace(/[^0-9]/g, '').replace(/^0+/, '');
+  if (el.value !== cleaned) el.value = cleaned;
+  updateDonateBtn();
+}
+
+amtEl.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const nav = ['Backspace','Delete','Tab','Escape','Enter','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'];
+  if (nav.includes(e.key)) return;
+  if (!/^[0-9]$/.test(e.key)) {
+    e.preventDefault();
+    return;
+  }
+  if (e.key === '0' && (amtEl.value === '' || (amtEl.selectionStart === 0 && amtEl.selectionEnd === 0))) {
+    e.preventDefault();
+  }
+});
+
+function calcCost(amtStr) {
+  const n = parseInt(String(amtStr || '').replace(/[^0-9]/g, ''), 10);
+  return (!isNaN(n) && n > 0) ? n : 0;
+}
+
+function updateDonateBtn() {
+  if (cooldownActive) return;
+  if (mode === 'chat') {
+    btn.textContent = 'Отправить в чат';
+  } else if (authEnabled) {
+    const c = calcCost(amtEl.value);
+    btn.textContent = c > 0 ? ('Отправить за ' + c + ' 🪙') : 'Введи количество монет';
+  } else {
+    btn.textContent = 'Отправить на экран';
+  }
+}
+
+function setAmt(val) { amtEl.value = val; sanitizeAmount(amtEl); }
 
 function switchTab(m, el) {
   mode = m;
@@ -784,9 +1164,66 @@ function switchTab(m, el) {
   document.getElementById('donateFields').style.display = m === 'donate' ? 'block' : 'none';
   document.getElementById('amtCol').style.display = m === 'donate' ? 'block' : 'none';
   document.getElementById('chatFields').style.display = m === 'chat' ? 'block' : 'none';
-  btn.textContent = m === 'donate' ? 'Отправить на экран' : 'Отправить в чат';
+  updateDonateBtn();
   statusEl.textContent = '';
 }
+
+function formatTimer(sec, live) {
+  if (!live) return '🔴 Стрим оффлайн (монеты не капают)';
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return '🟢 +50 🪙 через ' + m + ':' + String(s).padStart(2, '0');
+}
+
+async function loadMe() {
+  try {
+    const r = await fetch('/api/me');
+    const d = await r.json();
+    authEnabled = !!d.discordEnabled;
+    if (!authEnabled) return;
+    document.getElementById('nickCol').style.display = 'none';
+    if (!presetsConfigured) {
+      presetsConfigured = true;
+      document.getElementById('amtLabel').textContent = 'Сколько монет потратить';
+      if (amtEl.value === '1000') amtEl.value = '50';
+      const pBtns = document.querySelectorAll('#presets .preset');
+      const coinPresets = ['50', '150', '300'];
+      pBtns.forEach((b, idx) => {
+        if (coinPresets[idx]) {
+          b.textContent = coinPresets[idx] + ' 🪙';
+          b.setAttribute('onclick', "setAmt('" + coinPresets[idx] + "')");
+        }
+      });
+    }
+    if (!d.loggedIn) {
+      document.getElementById('loginGate').style.display = 'block';
+      document.getElementById('mainApp').style.display = 'none';
+      return;
+    }
+    document.getElementById('loginGate').style.display = 'none';
+    document.getElementById('mainApp').style.display = 'block';
+    document.getElementById('userBar').style.display = 'flex';
+    document.getElementById('uName').textContent = d.user.name;
+    document.getElementById('name').value = d.user.name;
+    document.getElementById('uCoins').textContent = d.user.coins;
+    if (d.user.avatarUrl) document.getElementById('uAvatar').src = d.user.avatarUrl;
+    document.getElementById('uTimer').textContent = formatTimer(d.user.nextRewardInSec, d.streamLive);
+    updateDonateBtn();
+  } catch (_) {}
+}
+
+setInterval(async () => {
+  if (!authEnabled || document.visibilityState !== 'visible') return;
+  try {
+    const r = await fetch('/api/viewer/heartbeat', {method: 'POST'});
+    if (!r.ok) return;
+    const d = await r.json();
+    document.getElementById('uCoins').textContent = d.coins;
+    document.getElementById('uTimer').textContent = formatTimer(d.nextRewardInSec, d.streamLive);
+  } catch (_) {}
+}, 30000);
+
+loadMe();
 
 function appendChat(name, msg) {
   const empty = document.getElementById('chatEmpty');
@@ -821,6 +1258,7 @@ fetch('/api/sounds').then(r => r.json()).then(data => {
     opt.textContent = s.label;
     soundEl.insertBefore(opt, soundEl.lastElementChild);
   }
+  if (soundEl.options.length > 1) soundEl.selectedIndex = 0;
 }).catch(() => {});
 
 form.addEventListener('submit', async (e) => {
@@ -851,6 +1289,14 @@ form.addEventListener('submit', async (e) => {
     return;
   }
 
+  const amtVal = amtEl.value.trim();
+  if (!/^[1-9][0-9]{0,8}$/.test(amtVal)) {
+    statusEl.textContent = '❌ Введи целое число от 1 (только цифры, без минуса и букв)';
+    statusEl.style.color = '#f87171';
+    amtEl.focus();
+    btn.disabled = false;
+    return;
+  }
   const dMsg = document.getElementById('message').value.trim();
   if (!dMsg) { btn.disabled = false; return; }
   statusEl.textContent = 'Генерируем озвучку...';
@@ -872,7 +1318,9 @@ form.addEventListener('submit', async (e) => {
     statusEl.textContent = '✅ Донат улетел на экран!';
     statusEl.style.color = '#4ade80';
     document.getElementById('message').value = '';
+    if (authEnabled) loadMe();
     cooldownStarted = true;
+    cooldownActive = true;
     let sec = 5;
     btn.disabled = true;
     btn.textContent = 'Подожди ' + sec + ' сек...';
@@ -880,8 +1328,9 @@ form.addEventListener('submit', async (e) => {
       sec--;
       if (sec <= 0) {
         clearInterval(iv);
+        cooldownActive = false;
         btn.disabled = false;
-        btn.textContent = mode === 'donate' ? 'Отправить на экран' : 'Отправить в чат';
+        updateDonateBtn();
       } else {
         btn.textContent = 'Подожди ' + sec + ' сек...';
       }
