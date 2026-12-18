@@ -923,13 +923,26 @@ func calcGoalPos(c AppConfig, w, h int32) (int32, int32) {
 	}
 }
 
+func calcGoalDims(c AppConfig) (int32, int32, []DonorStat) {
+	top := getTopDonors()
+	if len(top) > 3 {
+		top = top[:3]
+	}
+	extraH := 0
+	if len(top) > 0 {
+		extraH = 8 + len(top)*19
+	}
+	w := int32(baseGoalW * c.ScalePercent / 100)
+	h := int32((baseGoalH + extraH) * c.ScalePercent / 100)
+	return w, h, top
+}
+
 func applyGoalGeometry() {
 	if goalHwnd == 0 {
 		return
 	}
 	c := getConfig()
-	w := int32(baseGoalW * c.ScalePercent / 100)
-	h := int32(baseGoalH * c.ScalePercent / 100)
+	w, h, _ := calcGoalDims(c)
 	x, y := calcGoalPos(c, w, h)
 	alpha := byte(c.OpacityPercent * 255 / 100)
 	procSetLayeredWindowAttrs.Call(goalHwnd, colorKey, uintptr(alpha), LWA_COLORKEY|LWA_ALPHA)
@@ -956,8 +969,7 @@ func goalWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 
 		c := getConfig()
-		w := int32(baseGoalW * c.ScalePercent / 100)
-		h := int32(baseGoalH * c.ScalePercent / 100)
+		w, h, top := calcGoalDims(c)
 		scale := float64(c.ScalePercent) / 100.0
 
 		bgBrush, _, _ := procCreateSolidBrush.Call(colorKey)
@@ -980,8 +992,8 @@ func goalWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 
 		// Progress bar track
 		pad := int32(10 * scale)
-		barTop := h - int32(18*scale)
-		barBot := h - int32(8*scale)
+		barTop := int32(34 * scale)
+		barBot := int32(44 * scale)
 		barW := w - pad*2
 		trackBrush, _, _ := procCreateSolidBrush.Call(0x00342828)
 		trackRect := RECT{Left: pad, Top: barTop, Right: w - pad, Bottom: barBot}
@@ -1014,6 +1026,27 @@ func goalWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		lblUTF16 := syscall.StringToUTF16(label)
 		rLbl := RECT{Left: pad, Top: int32(7 * scale), Right: w - pad, Bottom: barTop - 2}
 		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&lblUTF16[0])), uintptr(len(lblUTF16)-1), uintptr(unsafe.Pointer(&rLbl)), DT_CENTER|DT_NOPREFIX)
+
+		if len(top) > 0 {
+			topFontSize := int32(14 * scale)
+			tFont, _, _ := procCreateFontW.Call(
+				uintptr(topFontSize), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0,
+				uintptr(unsafe.Pointer(utf16Ptr("Segoe UI"))),
+			)
+			procSelectObject.Call(hdc, tFont)
+			procSetTextColor.Call(hdc, 0x00DCE6F2)
+			yTop := barBot + int32(6*scale)
+			rowH := int32(19 * scale)
+			for i, d := range top {
+				line := fmt.Sprintf("%d. %s — %d", i+1, d.Name, d.Amount)
+				lineUTF16 := syscall.StringToUTF16(line)
+				rRow := RECT{Left: pad, Top: yTop, Right: w - pad, Bottom: yTop + rowH}
+				procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&lineUTF16[0])), uintptr(len(lineUTF16)-1), uintptr(unsafe.Pointer(&rRow)), DT_LEFT|DT_NOPREFIX)
+				yTop += rowH
+			}
+			procSelectObject.Call(hdc, oldFont)
+			procDeleteObject.Call(tFont)
+		}
 
 		procSelectObject.Call(hdc, oldFont)
 		procSelectObject.Call(hdc, oldBrush)
