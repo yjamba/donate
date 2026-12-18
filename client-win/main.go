@@ -2497,12 +2497,48 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 	})
 
 	mux.HandleFunc("/api/viewers", func(w http.ResponseWriter, r *http.Request) {
-		list := loadLocalBalances()
+		baseURL := resolveServerURL("", false)
+		secret := strings.TrimSpace(getConfig().SyncSecret)
+		if secret == "" {
+			secret = strings.TrimSpace(DefaultSyncSecret)
+		}
+		var list []BalanceRecord
+		var syncErr string
+		httpReq, err := http.NewRequest(http.MethodGet, baseURL+"/api/balances", nil)
+		if err == nil {
+			if secret != "" {
+				httpReq.Header.Set("X-Sync-Secret", secret)
+			}
+			client := &http.Client{Timeout: 5 * time.Second}
+			if resp, err := client.Do(httpReq); err == nil {
+				if resp.StatusCode == http.StatusOK {
+					var payload struct {
+						Balances []BalanceRecord `json:"balances"`
+					}
+					if json.NewDecoder(resp.Body).Decode(&payload) == nil {
+						list = payload.Balances
+						if len(list) > 0 {
+							saveLocalBalances(list)
+						}
+					}
+				} else if resp.StatusCode == http.StatusForbidden {
+					syncErr = "Ошибка 403: неверный SYNC_SECRET (проверь ключ в Настройках → Логи и на Render/GitHub)"
+				} else {
+					syncErr = fmt.Sprintf("Сервер вернул код %d", resp.StatusCode)
+				}
+				resp.Body.Close()
+			} else {
+				syncErr = "Нет связи с сервером: " + err.Error()
+			}
+		}
+		if len(list) == 0 {
+			list = loadLocalBalances()
+		}
 		if list == nil {
 			list = []BalanceRecord{}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"viewers": list})
+		_ = json.NewEncoder(w).Encode(map[string]any{"viewers": list, "error": syncErr})
 	})
 
 	mux.HandleFunc("/api/viewers/grant", func(w http.ResponseWriter, r *http.Request) {
@@ -3364,7 +3400,7 @@ async function loadViewers() {
     const d = await r.json();
     const list = d.viewers || [];
     if (!list.length) {
-      box.textContent = 'Пока нет сохранённых зрителей (список обновится после входа зрителей через Discord).';
+      box.textContent = d.error ? ('⚠️ ' + d.error) : 'Пока нет зрителей (список обновится после входа зрителей через Discord).';
       return;
     }
     box.innerHTML = '';
