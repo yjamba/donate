@@ -1,7 +1,10 @@
 package main
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -436,6 +439,56 @@ func getBaseURL(r *http.Request) string {
 	return proto + "://" + r.Host
 }
 
+type sessionPayload struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	AvatarURL string `json:"avatarUrl"`
+	Exp       int64  `json:"exp"`
+}
+
+func sessionSigningKey() []byte {
+	h := sha256.Sum256([]byte("donate-session-v1|" + discordSecret + "|" + syncSecret))
+	return h[:]
+}
+
+func signSession(id, name, avatarURL string) string {
+	p := sessionPayload{
+		ID:        id,
+		Name:      name,
+		AvatarURL: avatarURL,
+		Exp:       time.Now().Add(30 * 24 * time.Hour).Unix(),
+	}
+	raw, _ := json.Marshal(p)
+	b64 := base64.RawURLEncoding.EncodeToString(raw)
+	mac := hmac.New(sha256.New, sessionSigningKey())
+	mac.Write([]byte(b64))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return b64 + "." + sig
+}
+
+func verifySession(tok string) (sessionPayload, bool) {
+	var p sessionPayload
+	parts := strings.SplitN(tok, ".", 2)
+	if len(parts) != 2 {
+		return p, false
+	}
+	mac := hmac.New(sha256.New, sessionSigningKey())
+	mac.Write([]byte(parts[0]))
+	expected := mac.Sum(nil)
+	got, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || !hmac.Equal(got, expected) {
+		return p, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil || json.Unmarshal(raw, &p) != nil {
+		return p, false
+	}
+	if p.ID == "" || time.Now().Unix() > p.Exp {
+		return p, false
+	}
+	return p, true
+}
+
 func getSessionViewer(r *http.Request) *Viewer {
 	c, err := r.Cookie("donate_session")
 	if err != nil || c.Value == "" {
@@ -443,11 +496,27 @@ func getSessionViewer(r *http.Request) *Viewer {
 	}
 	authMu.Lock()
 	defer authMu.Unlock()
-	uid, ok := sessions[c.Value]
+	if uid, ok := sessions[c.Value]; ok {
+		if v := viewers[uid]; v != nil {
+			return v
+		}
+	}
+	p, ok := verifySession(c.Value)
 	if !ok {
 		return nil
 	}
-	return viewers[uid]
+	v, exists := viewers[p.ID]
+	if !exists {
+		v = &Viewer{
+			ID:        p.ID,
+			Name:      p.Name,
+			AvatarURL: p.AvatarURL,
+			Coins:     100,
+		}
+		viewers[p.ID] = v
+	}
+	sessions[c.Value] = p.ID
+	return v
 }
 
 func isStreamLive() bool {
@@ -643,7 +712,7 @@ func main() {
 			avatarURL = fmt.Sprintf("https://cdn.discordapp.com/avatars/%s/%s.png?size=64", du.ID, du.Avatar)
 		}
 
-		sessTok := randomHex(24)
+		sessTok := signSession(du.ID, displayName, avatarURL)
 		authMu.Lock()
 		v, exists := viewers[du.ID]
 		if !exists {
