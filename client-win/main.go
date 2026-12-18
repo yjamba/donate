@@ -99,7 +99,7 @@ const (
 	baseWinW  = 640
 	baseWinH  = 190
 	baseChatW = 380
-	baseChatH = 220
+	baseChatH = 92
 )
 
 var (
@@ -247,7 +247,14 @@ func loadConfig() {
 	if err != nil {
 		return
 	}
-	var loaded AppConfig
+	var loaded struct {
+		ScalePercent   int    `json:"scalePercent"`
+		OpacityPercent int    `json:"opacityPercent"`
+		VolumePercent  int    `json:"volumePercent"`
+		Position       string `json:"position"`
+		ChatEnabled    *bool  `json:"chatEnabled"`
+		ChatPosition   string `json:"chatPosition"`
+	}
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return
 	}
@@ -264,7 +271,9 @@ func loadConfig() {
 	if loaded.Position != "" {
 		appCfg.Position = loaded.Position
 	}
-	appCfg.ChatEnabled = loaded.ChatEnabled
+	if loaded.ChatEnabled != nil {
+		appCfg.ChatEnabled = *loaded.ChatEnabled
+	}
 	if loaded.ChatPosition != "" {
 		appCfg.ChatPosition = loaded.ChatPosition
 	}
@@ -436,30 +445,32 @@ func chatWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		procSetTextColor.Call(hdc, 0x00FFFFFF)
 
 		chatMu.Lock()
-		lines := append([]ChatLine(nil), chatMessages...)
+		var lastMsg *ChatLine
+		if len(chatMessages) > 0 {
+			m := chatMessages[len(chatMessages)-1]
+			lastMsg = &m
+		}
 		chatMu.Unlock()
 
-		var sb strings.Builder
-		for i, cl := range lines {
-			if i > 0 {
-				sb.WriteString("\n")
-			}
-			sb.WriteString(cl.Name)
-			sb.WriteString(": ")
-			sb.WriteString(cl.Message)
-		}
-		txt := sb.String()
-		if txt != "" {
+		if lastMsg != nil {
 			pad := int32(14 * scale)
-			r := RECT{Left: pad, Top: pad, Right: w - pad, Bottom: h - pad}
-			txtUTF16 := syscall.StringToUTF16(txt)
-			procDrawTextW.Call(
-				hdc,
-				uintptr(unsafe.Pointer(&txtUTF16[0])),
-				uintptr(len(txtUTF16)-1),
-				uintptr(unsafe.Pointer(&r)),
-				DT_LEFT|DT_WORDBREAK|DT_NOPREFIX,
+			hdrH := int32(22 * scale)
+			procSetTextColor.Call(hdc, 0x0066D1FF) // Gold nick
+			nickFont, _, _ := procCreateFontW.Call(
+				uintptr(fontSize), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0,
+				uintptr(unsafe.Pointer(utf16Ptr("Segoe UI"))),
 			)
+			procSelectObject.Call(hdc, nickFont)
+			rNick := RECT{Left: pad, Top: pad - 2, Right: w - pad, Bottom: pad + hdrH}
+			nickUTF16 := syscall.StringToUTF16("💬 " + lastMsg.Name)
+			procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&nickUTF16[0])), uintptr(len(nickUTF16)-1), uintptr(unsafe.Pointer(&rNick)), DT_LEFT|DT_NOPREFIX)
+
+			procSelectObject.Call(hdc, chatFont)
+			procSetTextColor.Call(hdc, 0x00FFFFFF) // White message
+			rMsg := RECT{Left: pad, Top: pad + hdrH + 2, Right: w - pad, Bottom: h - pad + 4}
+			msgUTF16 := syscall.StringToUTF16(lastMsg.Message)
+			procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&msgUTF16[0])), uintptr(len(msgUTF16)-1), uintptr(unsafe.Pointer(&rMsg)), DT_LEFT|DT_WORDBREAK|DT_NOPREFIX)
+			procDeleteObject.Call(nickFont)
 		}
 
 		procSelectObject.Call(hdc, oldFont)
@@ -490,7 +501,7 @@ func handleChatMessage(name, message string) {
 	if getConfig().ChatEnabled && chatHwnd != 0 {
 		procPostMessageW.Call(chatHwnd, WM_APP_SHOW, 0, 0)
 		go func(myGen uint64) {
-			time.Sleep(25 * time.Second)
+			time.Sleep(7 * time.Second)
 			chatMu.Lock()
 			stillSame := chatTimerGen == myGen
 			chatMu.Unlock()
@@ -1552,7 +1563,7 @@ const settingsPageHTML = `<!DOCTYPE html>
   </div>
 
   <div class="panel" id="tab-chat">
-    <div style="margin-bottom:8px;font-size:13px;color:#a8a8be;">Сообщения из чата на сайте (автоматически появляются поверх игры и затухают через 25 сек):</div>
+    <div style="margin-bottom:8px;font-size:13px;color:#a8a8be;">Сообщения из чата на сайте (появляются по одному поверх игры на 7 сек):</div>
     <pre id="chatBox"></pre>
   </div>
 
