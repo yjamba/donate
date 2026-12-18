@@ -922,23 +922,45 @@ func scaleWavPCM(data []byte, volumePercent int) []byte {
 	return out
 }
 
-func playMemoryWavSync(data []byte, volumePercent int) {
-	if len(data) == 0 || volumePercent <= 0 {
+func wavDuration(data []byte) time.Duration {
+	if len(data) < 44 {
+		return 2 * time.Second
+	}
+	// Read sample rate (offset 24, uint32) and byte rate (offset 28, uint32) from WAV header
+	byteRate := binary.LittleEndian.Uint32(data[28:32])
+	if byteRate == 0 {
+		byteRate = 44100
+	}
+	dataBytes := len(data) - 44
+	if dataBytes < 0 {
+		dataBytes = 0
+	}
+	return time.Duration(int64(dataBytes)*1000/int64(byteRate))*time.Millisecond + 150*time.Millisecond
+}
+
+func playMemoryWavSkippable(data []byte, volumePercent int, skip chan struct{}) {
+	if len(data) == 0 || volumePercent <= 0 || isSkipped(skip) {
 		return
 	}
 	scaled := scaleWavPCM(data, volumePercent)
-	procPlaySoundW.Call(uintptr(unsafe.Pointer(&scaled[0])), 0, SND_MEMORY|SND_SYNC|SND_NODEFAULT)
+	procPlaySoundW.Call(uintptr(unsafe.Pointer(&scaled[0])), 0, SND_MEMORY|SND_ASYNC|SND_NODEFAULT)
+	dur := wavDuration(scaled)
+	select {
+	case <-skip:
+		procPlaySoundW.Call(0, 0, 0)
+	case <-time.After(dur):
+	}
 }
 
-func playWavFileSync(path string, volumePercent int) {
-	if path == "" || volumePercent <= 0 {
+func playWavFileSkippable(path string, volumePercent int, skip chan struct{}) {
+	if path == "" || volumePercent <= 0 || isSkipped(skip) {
 		return
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return
 	}
-	playMemoryWavSync(data, volumePercent)
+	playMemoryWavSkippable(data, volumePercent, skip)
 }
 
 func mciExec(cmd string) uintptr {
@@ -946,15 +968,42 @@ func mciExec(cmd string) uintptr {
 	return ret
 }
 
-func playCustomFileSync(path string, volumePercent int) bool {
-	if volumePercent <= 0 {
+func mciStatusMode() string {
+	buf := make([]uint16, 64)
+	ret, _, _ := procMciSendStringW.Call(
+		uintptr(unsafe.Pointer(utf16Ptr("status customalert mode"))),
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)),
+		0,
+	)
+	if ret != 0 {
+		return ""
+	}
+	return strings.ToLower(syscall.UTF16ToString(buf))
+}
+
+func playCustomFileSkippable(path string, volumePercent int, skip chan struct{}) bool {
+	if volumePercent <= 0 || isSkipped(skip) {
 		return true
 	}
+	mciExec(`close customalert`)
 	if mciExec(fmt.Sprintf(`open "%s" type mpegvideo alias customalert`, path)) != 0 {
 		return false
 	}
 	mciExec(fmt.Sprintf(`setaudio customalert volume to %d`, volumePercent*10))
-	mciExec(`play customalert wait`)
+	mciExec(`play customalert`)
+	for {
+		if isSkipped(skip) {
+			mciExec(`stop customalert`)
+			mciExec(`close customalert`)
+			return true
+		}
+		mode := mciStatusMode()
+		if mode != "playing" && mode != "seeking" {
+			break
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
 	mciExec(`close customalert`)
 	return true
 }
@@ -984,12 +1033,12 @@ func findCustomSoundPath(soundKey string) string {
 	return ""
 }
 
-func playAlertSoundSync(soundKey string, volumePercent int) {
-	if soundKey == "" || soundKey == "none" || volumePercent <= 0 {
+func playAlertSoundSkippable(soundKey string, volumePercent int, skip chan struct{}) {
+	if soundKey == "" || soundKey == "none" || volumePercent <= 0 || isSkipped(skip) {
 		return
 	}
 	if customPath := findCustomSoundPath(soundKey); customPath != "" {
-		if playCustomFileSync(customPath, volumePercent) {
+		if playCustomFileSkippable(customPath, volumePercent, skip) {
 			return
 		}
 	}
@@ -1000,7 +1049,7 @@ func playAlertSoundSync(soundKey string, volumePercent int) {
 	}
 	if embPath, ok := embeddedMap[soundKey]; ok {
 		if data, err := embeddedSounds.ReadFile(embPath); err == nil {
-			playMemoryWavSync(data, volumePercent)
+			playMemoryWavSkippable(data, volumePercent, skip)
 		}
 	}
 }
@@ -1027,8 +1076,9 @@ func triggerSkip() {
 	skipMu.Lock()
 	if skipCh != nil {
 		select {
-		case skipCh <- struct{}{}:
+		case <-skipCh:
 		default:
+			close(skipCh)
 		}
 	}
 	skipMu.Unlock()
@@ -1040,6 +1090,9 @@ func triggerSkip() {
 }
 
 func isSkipped(ch chan struct{}) bool {
+	if ch == nil {
+		return false
+	}
 	select {
 	case <-ch:
 		return true
@@ -1089,7 +1142,7 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			if cfgNow.Muted {
 				vol = 0
 			}
-			curSkip := make(chan struct{}, 4)
+			curSkip := make(chan struct{})
 			skipMu.Lock()
 			skipCh = curSkip
 			skipMu.Unlock()
@@ -1099,9 +1152,9 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 				procPostMessageW.Call(mainHwnd, WM_APP_SHOW, 0, 0)
 			}
 
-			playAlertSoundSync(ev.SoundKey, vol)
+			playAlertSoundSkippable(ev.SoundKey, vol, curSkip)
 			if wavPath != "" && !isSkipped(curSkip) {
-				playWavFileSync(wavPath, vol)
+				playWavFileSkippable(wavPath, vol, curSkip)
 			}
 
 			minDur := time.Duration(cfgNow.DonateSec) * time.Second
