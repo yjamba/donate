@@ -51,14 +51,15 @@ var iconIcoBytes []byte
 var iconPngBytes []byte
 
 type DonateEvent struct {
-	Type       string `json:"type"` // "donate" or "chat"
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Amount     string `json:"amount"`
-	Message    string `json:"message"`
-	SoundKey   string `json:"soundKey"`
-	AudioURL   string `json:"audioUrl"`
-	DurationMs int    `json:"durationMs"`
+	Type        string `json:"type"` // "donate" or "chat"
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	DiscordName string `json:"discordName,omitempty"`
+	Amount      string `json:"amount"`
+	Message     string `json:"message"`
+	SoundKey    string `json:"soundKey"`
+	AudioURL    string `json:"audioUrl"`
+	DurationMs  int    `json:"durationMs"`
 }
 
 type AppConfig struct {
@@ -2032,10 +2033,18 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 		}
 		for _, ev := range payload.Events {
 			if ev.Type == "chat" {
-				log.Printf("💬 Чат: %s: %s", ev.Name, ev.Message)
+				if ev.DiscordName != "" && ev.DiscordName != ev.Name {
+					log.Printf("💬 Чат: %s (Discord: %s): %s", ev.Name, ev.DiscordName, ev.Message)
+				} else {
+					log.Printf("💬 Чат: %s: %s", ev.Name, ev.Message)
+				}
 				handleChatMessage(ev.Name, ev.Message)
 			} else {
-				log.Printf("💸 Прилетел донат: %s (%s): %s", ev.Name, ev.Amount, ev.Message)
+				if ev.DiscordName != "" && ev.DiscordName != ev.Name {
+					log.Printf("💸 Прилетел донат: %s (Discord: %s) (%s): %s", ev.Name, ev.DiscordName, ev.Amount, ev.Message)
+				} else {
+					log.Printf("💸 Прилетел донат: %s (%s): %s", ev.Name, ev.Amount, ev.Message)
+				}
 				recordDonationStats(ev.Name, ev.Amount)
 				queue <- ev
 			}
@@ -2438,6 +2447,78 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 		triggerSkip()
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"ok":true}`)
+	})
+
+	mux.HandleFunc("/api/viewers", func(w http.ResponseWriter, r *http.Request) {
+		list := loadLocalBalances()
+		if list == nil {
+			list = []BalanceRecord{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"viewers": list})
+	})
+
+	mux.HandleFunc("/api/viewers/grant", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ID    string `json:"id"`
+			Delta int64  `json:"delta"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		baseURL := resolveServerURL("", false)
+		secret := strings.TrimSpace(getConfig().SyncSecret)
+		if secret == "" {
+			secret = strings.TrimSpace(DefaultSyncSecret)
+		}
+		body, _ := json.Marshal(req)
+		httpReq, err := http.NewRequest(http.MethodPost, baseURL+"/api/balances/grant", strings.NewReader(string(body)))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if secret != "" {
+			httpReq.Header.Set("X-Sync-Secret", secret)
+		}
+		client := &http.Client{Timeout: 8 * time.Second}
+		resp, err := client.Do(httpReq)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		respBody, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			http.Error(w, strings.TrimSpace(string(respBody)), resp.StatusCode)
+			return
+		}
+		var parsed struct {
+			OK     bool          `json:"ok"`
+			Viewer BalanceRecord `json:"viewer"`
+		}
+		if json.Unmarshal(respBody, &parsed) == nil && parsed.Viewer.ID != "" {
+			list := loadLocalBalances()
+			found := false
+			for i := range list {
+				if list[i].ID == parsed.Viewer.ID {
+					list[i] = parsed.Viewer
+					found = true
+					break
+				}
+			}
+			if !found {
+				list = append(list, parsed.Viewer)
+			}
+			saveLocalBalances(list)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(respBody)
 	})
 
 	mux.HandleFunc("/api/test", func(w http.ResponseWriter, r *http.Request) {
@@ -2873,6 +2954,7 @@ const settingsPageHTML = `<!DOCTYPE html>
     <nav class="nav">
       <button class="tab active" onclick="showTab('ui', this)">🎨 Баннер и звук</button>
       <button class="tab" onclick="showTab('goal', this)">🎯 Цель и Топ</button>
+      <button class="tab" onclick="showTab('viewers', this); loadViewers();">🪙 Баллы</button>
       <button class="tab" onclick="showTab('chat', this)">💬 Мини-чат</button>
       <button class="tab" onclick="showTab('sounds', this)">🔊 Звуки и GIF</button>
       <button class="tab" onclick="showTab('logs', this)">📜 Логи</button>
@@ -2994,6 +3076,16 @@ const settingsPageHTML = `<!DOCTYPE html>
       <div class="section">
         <div class="row" style="font-size:15px;font-weight:700;color:#fff;">Собрано за сессию: <span class="val" id="goalCurVal">0</span></div>
         <pre id="topBox" style="height:200px;"></pre>
+      </div>
+    </div>
+
+    <div class="panel" id="tab-viewers">
+      <h2>Баллы зрителей (Discord)</h2>
+      <div class="section">
+        <div class="btn-row" style="margin-bottom:12px;">
+          <button class="btn sec" onclick="loadViewers()">Обновить список</button>
+        </div>
+        <div id="viewersList" style="color:var(--text-muted);font-size:13px;">Загрузка...</div>
       </div>
     </div>
 
@@ -3215,6 +3307,68 @@ async function resetGoal() {
 
 async function testDonate(tier) {
   await fetch('/api/test?tier=' + tier, {method: 'POST'});
+}
+
+async function loadViewers() {
+  const box = document.getElementById('viewersList');
+  try {
+    const r = await fetch('/api/viewers');
+    const d = await r.json();
+    const list = d.viewers || [];
+    if (!list.length) {
+      box.textContent = 'Пока нет сохранённых зрителей (список обновится после входа зрителей через Discord).';
+      return;
+    }
+    box.innerHTML = '';
+    for (const v of list) {
+      const card = document.createElement('div');
+      card.className = 'sound-card';
+      const info = document.createElement('div');
+      info.className = 'sound-info';
+      const b = document.createElement('b');
+      b.textContent = (v.name || 'Зритель') + ' — ' + v.coins + ' 🪙';
+      const sm = document.createElement('small');
+      sm.textContent = 'Discord ID: ' + v.id;
+      info.appendChild(b);
+      info.appendChild(sm);
+      const ctrl = document.createElement('div');
+      ctrl.className = 'btn-row';
+      const inp = document.createElement('input');
+      inp.type = 'number';
+      inp.value = '100';
+      inp.style.width = '88px';
+      const btnAdd = document.createElement('button');
+      btnAdd.className = 'btn';
+      btnAdd.textContent = 'Закинуть';
+      btnAdd.onclick = () => grantCoins(v.id, parseInt(inp.value, 10) || 0);
+      const btn100 = document.createElement('button');
+      btn100.className = 'btn sec';
+      btn100.textContent = '+100';
+      btn100.onclick = () => grantCoins(v.id, 100);
+      ctrl.appendChild(inp);
+      ctrl.appendChild(btnAdd);
+      ctrl.appendChild(btn100);
+      card.appendChild(info);
+      card.appendChild(ctrl);
+      box.appendChild(card);
+    }
+  } catch (e) {
+    box.textContent = 'Ошибка загрузки: ' + e;
+  }
+}
+
+async function grantCoins(id, delta) {
+  if (!delta) return;
+  const r = await fetch('/api/viewers/grant', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id, delta})
+  });
+  if (!r.ok) {
+    alert('Ошибка: ' + await r.text());
+    return;
+  }
+  loadViewers();
 }
 
 async function skipDonate() {

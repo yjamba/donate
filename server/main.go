@@ -36,15 +36,16 @@ type SoundItem struct {
 }
 
 type DonateEvent struct {
-	Seq        int64  `json:"seq"`
-	Type       string `json:"type"` // "donate" or "chat"
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Amount     string `json:"amount"`
-	Message    string `json:"message"`
-	SoundKey   string `json:"soundKey"`
-	AudioURL   string `json:"audioUrl"`
-	DurationMs int    `json:"durationMs"`
+	Seq         int64  `json:"seq"`
+	Type        string `json:"type"` // "donate" or "chat"
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	DiscordName string `json:"discordName,omitempty"`
+	Amount      string `json:"amount"`
+	Message     string `json:"message"`
+	SoundKey    string `json:"soundKey"`
+	AudioURL    string `json:"audioUrl"`
+	DurationMs  int    `json:"durationMs"`
 }
 
 type Broker struct {
@@ -918,6 +919,51 @@ func main() {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "restoredCount": restoredCount})
 	})
 
+	mux.HandleFunc("/api/balances/grant", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if syncSecret != "" && r.Header.Get("X-Sync-Secret") != syncSecret {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			ID    string `json:"id"`
+			Delta int64  `json:"delta"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid JSON", http.StatusBadRequest)
+			return
+		}
+		id := strings.TrimSpace(req.ID)
+		if id == "" || req.Delta == 0 {
+			http.Error(w, "Укажи ID зрителя и ненулевое количество монет", http.StatusBadRequest)
+			return
+		}
+		authMu.Lock()
+		v, ok := viewers[id]
+		if !ok {
+			authMu.Unlock()
+			http.Error(w, "Зритель не найден", http.StatusNotFound)
+			return
+		}
+		v.Coins += req.Delta
+		if v.Coins < 0 {
+			v.Coins = 0
+		}
+		updated := BalanceRecord{
+			ID:        v.ID,
+			Name:      v.Name,
+			AvatarURL: v.AvatarURL,
+			Coins:     v.Coins,
+		}
+		authMu.Unlock()
+		log.Printf("Streamer adjusted coins for %s (%s) by %+d -> %d", updated.Name, updated.ID, req.Delta, updated.Coins)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "viewer": updated})
+	})
+
 	mux.HandleFunc("/api/donate", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -947,13 +993,17 @@ func main() {
 
 		var v *Viewer
 		var cost int64
+		var discordName string
 		if discordEnabled() {
 			v = getSessionViewer(r)
 			if v == nil {
 				http.Error(w, "Сначала войди через Discord!", http.StatusUnauthorized)
 				return
 			}
-			req.Name = v.Name
+			discordName = v.Name
+			if req.Name == "" {
+				req.Name = v.Name
+			}
 			cost = parsedAmt
 		}
 
@@ -1006,17 +1056,22 @@ func main() {
 		}
 
 		ev := DonateEvent{
-			Type:       "donate",
-			ID:         id,
-			Name:       req.Name,
-			Amount:     req.Amount,
-			Message:    req.Message,
-			SoundKey:   soundKey,
-			AudioURL:   audioURL,
-			DurationMs: durationMs,
+			Type:        "donate",
+			ID:          id,
+			Name:        req.Name,
+			DiscordName: discordName,
+			Amount:      req.Amount,
+			Message:     req.Message,
+			SoundKey:    soundKey,
+			AudioURL:    audioURL,
+			DurationMs:  durationMs,
 		}
 		seq := broker.Publish(ev)
-		log.Printf("Donate sent #%d: %s (%s): %s [audio=%s, %dms]", seq, req.Name, req.Amount, req.Message, audioURL, durationMs)
+		if discordName != "" && discordName != req.Name {
+			log.Printf("Donate sent #%d: %s (Discord: %s) (%s): %s [audio=%s, %dms]", seq, req.Name, discordName, req.Amount, req.Message, audioURL, durationMs)
+		} else {
+			log.Printf("Donate sent #%d: %s (%s): %s [audio=%s, %dms]", seq, req.Name, req.Amount, req.Message, audioURL, durationMs)
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"ok":true,"id":%q}`, id)
@@ -1036,13 +1091,17 @@ func main() {
 			http.Error(w, "Неверный PIN-код", http.StatusForbidden)
 			return
 		}
+		var chatDiscordName string
 		if discordEnabled() {
 			v := getSessionViewer(r)
 			if v == nil {
 				http.Error(w, "Сначала войди через Discord!", http.StatusUnauthorized)
 				return
 			}
-			req.Name = v.Name
+			chatDiscordName = v.Name
+			if strings.TrimSpace(req.Name) == "" {
+				req.Name = v.Name
+			}
 		}
 		req.Name = strings.TrimSpace(req.Name)
 		req.Message = strings.TrimSpace(req.Message)
@@ -1074,10 +1133,11 @@ func main() {
 
 		id := strconv.FormatInt(time.Now().UnixNano(), 36)
 		ev := DonateEvent{
-			Type:    "chat",
-			ID:      id,
-			Name:    req.Name,
-			Message: req.Message,
+			Type:        "chat",
+			ID:          id,
+			Name:        req.Name,
+			DiscordName: chatDiscordName,
+			Message:     req.Message,
 		}
 		seq := broker.Publish(ev)
 		log.Printf("Chat #%d: %s: %s", seq, req.Name, req.Message)
@@ -1166,8 +1226,8 @@ const sendPageHTML = `<!DOCTYPE html>
   <form id="form">
     <div class="row">
       <div id="nickCol">
-        <label>Твой ник</label>
-        <input type="text" id="name" value="Зритель" maxlength="32" required>
+        <label>Твой ник <small id="nickHint" style="font-weight:400;color:#7c7c96;"></small></label>
+        <input type="text" id="name" value="Зритель" maxlength="32" required oninput="nameTouched=true">
       </div>
       <div id="amtCol">
         <label id="amtLabel">Сумма</label>
@@ -1213,6 +1273,7 @@ let cooldownActive = false;
 
 const amtEl = document.getElementById('amount');
 let presetsConfigured = false;
+let nameTouched = false;
 
 function sanitizeAmount(el) {
   const cleaned = String(el.value || '').replace(/[^0-9]/g, '').replace(/^0+/, '');
@@ -1276,7 +1337,6 @@ async function loadMe() {
     const d = await r.json();
     authEnabled = !!d.discordEnabled;
     if (!authEnabled) return;
-    document.getElementById('nickCol').style.display = 'none';
     if (!presetsConfigured) {
       presetsConfigured = true;
       document.getElementById('amtLabel').textContent = 'Сколько монет потратить';
@@ -1299,7 +1359,8 @@ async function loadMe() {
     document.getElementById('mainApp').style.display = 'block';
     document.getElementById('userBar').style.display = 'flex';
     document.getElementById('uName').textContent = d.user.name;
-    document.getElementById('name').value = d.user.name;
+    document.getElementById('nickHint').textContent = '(Discord: ' + d.user.name + ')';
+    if (!nameTouched) document.getElementById('name').value = d.user.name;
     document.getElementById('uCoins').textContent = d.user.coins;
     if (d.user.avatarUrl) document.getElementById('uAvatar').src = d.user.avatarUrl;
     document.getElementById('uTimer').textContent = formatTimer(d.user.nextRewardInSec, d.streamLive);
