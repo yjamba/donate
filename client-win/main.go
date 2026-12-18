@@ -2186,7 +2186,9 @@ func applyGitHubUpdate(downloadURL string) error {
 	batPath := filepath.Join(os.TempDir(), "donate_restart.bat")
 	batContent := fmt.Sprintf("@echo off\r\nping 127.0.0.1 -n 2 >nul\r\nstart \"\" \"%s\" --silent\r\ndel \"%%~f0\"\r\n", exePath)
 	_ = os.WriteFile(batPath, []byte(batContent), 0644)
-	_ = exec.Command("cmd", "/C", batPath).Start()
+	restartCmd := exec.Command("cmd", "/C", batPath)
+	restartCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	_ = restartCmd.Start()
 	go func() {
 		time.Sleep(150 * time.Millisecond)
 		os.Exit(0)
