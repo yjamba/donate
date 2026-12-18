@@ -1743,6 +1743,27 @@ func playAlertSoundSkippable(soundKey string, volumePercent int, skip chan struc
 	}
 }
 
+func generatePiperTTS(text, id string) (string, error) {
+	ttsDir := filepath.Join(exeDir(), "tts")
+	piperExe := filepath.Join(ttsDir, "piper.exe")
+	modelPath := filepath.Join(ttsDir, "ru_RU-irina-medium.onnx")
+	if _, err := os.Stat(piperExe); err != nil {
+		return "", fmt.Errorf("piper.exe не найден в %s", ttsDir)
+	}
+	if _, err := os.Stat(modelPath); err != nil {
+		return "", fmt.Errorf("модель %s не найдена", modelPath)
+	}
+	tmpPath := filepath.Join(os.TempDir(), "donate_piper_"+id+".wav")
+	cmd := exec.Command(piperExe, "--model", modelPath, "--output_file", tmpPath)
+	cmd.Dir = ttsDir
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	cmd.Stdin = strings.NewReader(text)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("piper failed: %v (%s)", err, string(out))
+	}
+	return tmpPath, nil
+}
+
 func generateIrinaTTS(text, id string) (string, error) {
 	tmpPath := filepath.Join(os.TempDir(), "donate_irina_"+id+".wav")
 	psScript := `Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; try { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Female, [System.Speech.Synthesis.VoiceAge]::Adult, 0, [System.Globalization.CultureInfo]::GetCultureInfo('ru-RU')) } catch {}; $s.SetOutputToWaveFile($env:DONATE_TTS_OUT); $s.Speak($env:DONATE_TTS_TEXT); $s.Dispose()`
@@ -1802,6 +1823,12 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			var err error
 			if ev.ID != "startup" && !cfgNow.Muted {
 				switch cfgNow.Voice {
+				case "piper":
+					wavPath, err = generatePiperTTS(spokenText, ev.ID)
+					if err != nil && ev.AudioURL != "" {
+						log.Printf("Piper unavailable (%v), falling back to server TTS", err)
+						wavPath, err = downloadAudio(baseURL, ev.AudioURL, ev.ID)
+					}
 				case "irina":
 					wavPath, err = generateIrinaTTS(spokenText, ev.ID)
 				case "svetlana":
@@ -2192,6 +2219,7 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 			}
 		}
 
+		_, piperErr := os.Stat(filepath.Join(exeDir(), "tts", "piper.exe"))
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"connected":      connected,
@@ -2199,6 +2227,7 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 			"config":         getConfig(),
 			"customSounds":   custom,
 			"customStickers": customStickers,
+			"piperInstalled": piperErr == nil,
 			"logs":           logsCopy,
 			"chat":           chatCopy,
 			"goalCurrent":    gCur,
@@ -2608,239 +2637,319 @@ const settingsPageHTML = `<!DOCTYPE html>
 <title>DonateOverlay — Настройки</title>
 <link rel="icon" type="image/png" href="/icon.png">
 <style>
-  * { box-sizing: border-box; font-family: "Segoe UI", system-ui, sans-serif; }
-  body { margin: 0; background: #0e0e14; color: #f5f5f7; padding: 18px; }
-  .wrap { max-width: 680px; margin: 0 auto; }
-  .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
-  .title { font-size: 20px; font-weight: 700; color: #ffd166; }
-  .badge { padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; background: #232334; }
-  .badge.ok { background: rgba(74, 222, 128, 0.15); color: #4ade80; border: 1px solid rgba(74,222,128,.4); }
-  .badge.err { background: rgba(248, 113, 113, 0.15); color: #f87171; border: 1px solid rgba(248,113,113,.4); }
-  .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
-  .tab { flex: 1; padding: 10px; border: 1px solid #2b2b3d; background: #181824; color: #a8a8be; border-radius: 10px; cursor: pointer; font-weight: 600; }
-  .tab.active { background: #252538; color: #ffd166; border-color: #ffd166; }
-  .panel { display: none; background: #181824; border: 1px solid #2b2b3d; border-radius: 14px; padding: 18px; }
+  :root {
+    --bg-sidebar: #2B2D31;
+    --bg-main: #313338;
+    --bg-card: #2B2D31;
+    --bg-input: #1E1F22;
+    --bg-hover: #35373C;
+    --bg-active: #404249;
+    --text-main: #F2F3F5;
+    --text-muted: #949BA4;
+    --blurple: #5865F2;
+    --blurple-hover: #4752C4;
+    --green: #23A55A;
+    --red: #DA373C;
+    --border: rgba(255,255,255,0.06);
+  }
+  * { box-sizing: border-box; font-family: "gg sans", "Segoe UI", system-ui, sans-serif; }
+  body { margin: 0; background: var(--bg-main); color: var(--text-main); display: flex; height: 100vh; overflow: hidden; }
+  .sidebar { width: 230px; background: var(--bg-sidebar); display: flex; flex-direction: column; border-right: 1px solid var(--border); flex-shrink: 0; }
+  .brand { padding: 16px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--border); font-weight: 700; font-size: 16px; }
+  .brand img { width: 30px; height: 30px; border-radius: 8px; object-fit: contain; }
+  .nav { padding: 10px 8px; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+  .tab { width: 100%; text-align: left; padding: 9px 12px; border: none; background: transparent; color: var(--text-muted); border-radius: 6px; cursor: pointer; font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 8px; transition: background .12s, color .12s; }
+  .tab:hover { background: var(--bg-hover); color: var(--text-main); }
+  .tab.active { background: var(--bg-active); color: #fff; }
+  .user-bar { padding: 10px 12px; background: #232428; display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); }
+  .status-pill { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; color: var(--text-muted); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #80848E; }
+  .dot.ok { background: var(--green); box-shadow: 0 0 8px rgba(35,165,90,0.6); }
+  .dot.err { background: var(--red); }
+  .quit-btn { padding: 6px 10px; border: none; border-radius: 6px; background: rgba(218,55,60,0.16); color: #F87171; font-size: 12px; font-weight: 700; cursor: pointer; }
+  .quit-btn:hover { background: var(--red); color: #fff; }
+
+  .content { flex: 1; overflow-y: auto; padding: 24px 28px; }
+  .panel { display: none; max-width: 720px; }
   .panel.active { display: block; }
-  .row { margin-bottom: 16px; }
-  .row label { display: flex; justify-content: space-between; font-size: 14px; color: #d0d0e0; margin-bottom: 6px; }
-  .row label span { color: #ffd166; font-weight: 700; }
-  input[type="range"] { width: 100%; accent-color: #ffd166; }
-  select { width: 100%; padding: 10px; background: #101018; border: 1px solid #2f2f45; color: #fff; border-radius: 8px; }
-  .btn { padding: 11px 16px; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; background: linear-gradient(135deg, #ffd166, #f77f00); color: #14141e; }
-  .btn.sec { background: #252538; color: #fff; border: 1px solid #35354f; }
-  .btn-row { display: flex; gap: 10px; flex-wrap: wrap; }
-  .sound-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; background: #101018; border: 1px solid #2a2a3c; border-radius: 10px; margin-bottom: 10px; }
-  .sound-info b { color: #ffd166; }
-  .sound-info small { display: block; color: #a8a8be; margin-top: 2px; }
-  pre { background: #101018; border: 1px solid #2a2a3c; border-radius: 10px; padding: 12px; height: 280px; overflow-y: auto; font-size: 12px; color: #cbd5e1; white-space: pre-wrap; margin: 0; }
+  h2 { margin: 0 0 16px; font-size: 19px; font-weight: 700; color: #fff; }
+  .section { background: var(--bg-card); border-radius: 10px; padding: 16px 18px; margin-bottom: 14px; border: 1px solid var(--border); }
+  .row { margin-bottom: 14px; }
+  .row:last-child { margin-bottom: 0; }
+  .row label { display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 600; color: #DBDEE1; margin-bottom: 6px; }
+  .val { color: #94A3FF; font-weight: 700; }
+  input[type="range"] { width: 100%; accent-color: var(--blurple); cursor: pointer; }
+  select, input[type="text"], input[type="number"] { width: 100%; padding: 9px 12px; background: var(--bg-input); border: 1px solid rgba(255,255,255,0.08); color: var(--text-main); border-radius: 6px; font-size: 14px; outline: none; }
+  select:focus, input[type="text"]:focus, input[type="number"]:focus { border-color: var(--blurple); }
+
+  .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; }
+  .toggle-title { font-size: 14px; font-weight: 600; color: var(--text-main); }
+  .toggle-sub { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+  .switch { position: relative; display: inline-block; width: 42px; height: 24px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; cursor: pointer; inset: 0; background: #80848E; border-radius: 24px; transition: .2s; }
+  .slider:before { position: absolute; content: ""; height: 18px; width: 18px; left: 3px; bottom: 3px; background: white; border-radius: 50%; transition: .2s; }
+  .switch input:checked + .slider { background: var(--green); }
+  .switch input:checked + .slider:before { transform: translateX(18px); }
+
+  .btn { padding: 9px 15px; border: none; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; background: var(--blurple); color: #fff; transition: background .12s; }
+  .btn:hover { background: var(--blurple-hover); }
+  .btn.sec { background: #4E5058; color: #fff; }
+  .btn.sec:hover { background: #6D6F78; }
+  .btn.danger { background: var(--red); color: #fff; }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .sound-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; background: var(--bg-input); border-radius: 8px; margin-bottom: 8px; }
+  .sound-info b { color: #fff; font-size: 14px; }
+  .sound-info small { display: block; color: var(--text-muted); margin-top: 2px; font-size: 12px; }
+  pre { background: var(--bg-input); border-radius: 8px; padding: 12px; height: 320px; overflow-y: auto; font-size: 12px; color: #DBDEE1; white-space: pre-wrap; margin: 0; line-height: 1.45; }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="top">
-    <div class="title" style="display:flex;align-items:center;gap:10px;"><img src="/icon.png" alt="" style="width:28px;height:28px;border-radius:6px;object-fit:contain;"> DonateOverlay</div>
-    <div style="display:flex;align-items:center;gap:8px;">
-      <div class="badge" id="statusBadge">Проверка...</div>
-      <button class="btn sec" style="padding:6px 10px;font-size:12px;" onclick="quitApp()">Выход</button>
+  <aside class="sidebar">
+    <div class="brand">
+      <img src="/icon.png" alt="">
+      <span>DonateOverlay</span>
     </div>
-  </div>
-  <div class="tabs">
-    <button class="tab active" onclick="showTab('ui', this)">Баннер и звук</button>
-    <button class="tab" onclick="showTab('goal', this)">Цель и Топ</button>
-    <button class="tab" onclick="showTab('chat', this)">Чат</button>
-    <button class="tab" onclick="showTab('sounds', this)">Звуки и GIF</button>
-    <button class="tab" onclick="showTab('logs', this)">Логи</button>
-    <button class="tab" onclick="showTab('update', this); checkUpd();">Обновления</button>
-  </div>
+    <nav class="nav">
+      <button class="tab active" onclick="showTab('ui', this)">🎨 Баннер и звук</button>
+      <button class="tab" onclick="showTab('goal', this)">🎯 Цель и Топ</button>
+      <button class="tab" onclick="showTab('chat', this)">💬 Мини-чат</button>
+      <button class="tab" onclick="showTab('sounds', this)">🔊 Звуки и GIF</button>
+      <button class="tab" onclick="showTab('logs', this)">📜 Логи</button>
+      <button class="tab" onclick="showTab('update', this); checkUpd();">🔄 Обновления</button>
+    </nav>
+    <div class="user-bar">
+      <div class="status-pill"><span class="dot" id="statusDot"></span><span id="statusText">Проверка...</span></div>
+      <button class="quit-btn" onclick="quitApp()">Выход</button>
+    </div>
+  </aside>
 
-  <div class="panel active" id="tab-ui">
-    <div class="row">
-      <label>Громкость <span id="volVal">100%</span></label>
-      <input type="range" id="vol" min="0" max="100" value="100" oninput="volVal.textContent=this.value+'%'" onchange="saveCfg()">
-    </div>
-    <div class="row">
-      <label>Голос озвучки</label>
-      <select id="voice" onchange="saveCfg()">
-        <option value="server">Стандартный (с сервера — Google TTS)</option>
-        <option value="svetlana">Светлана (живой нейросетевой голос)</option>
-        <option value="irina">Ирина (встроенная в Windows, без интернета)</option>
-      </select>
-    </div>
-    <div class="row">
-      <label><span style="color:#d0d0e0;font-weight:400;"><input type="checkbox" id="muted" onchange="saveCfg()"> Режим без звука (только текст, без аудио)</span></label>
-    </div>
-    <div class="row">
-      <label>Размер баннера и чата <span id="scaleVal">100%</span></label>
-      <input type="range" id="scale" min="60" max="160" step="5" value="100" oninput="scaleVal.textContent=this.value+'%'" onchange="saveCfg()">
-    </div>
-    <div class="row">
-      <label>Прозрачность баннера доната <span id="opVal">95%</span></label>
-      <input type="range" id="op" min="25" max="100" step="5" value="95" oninput="opVal.textContent=this.value+'%'" onchange="saveCfg()">
-    </div>
-    <div class="row">
-      <label>Тема рамки баннера</label>
-      <select id="bannerTheme" onchange="saveCfg()">
-        <option value="tiered">По сумме (1000 бирюза, 5000 золото, 10000+ красный)</option>
-        <option value="gold">Всегда золото</option>
-        <option value="neon">Неоновый фиолетовый</option>
-      </select>
-    </div>
-    <div class="row">
-      <label>Время показа доната (минимум) <span id="donSecVal">5 сек</span></label>
-      <input type="range" id="donSec" min="3" max="15" step="1" value="5" oninput="donSecVal.textContent=this.value+' сек'" onchange="saveCfg()">
-    </div>
-    <div class="row">
-      <label>Позиция доната</label>
-      <select id="pos" onchange="saveCfg()">
-        <option value="top-center">Сверху по центру</option>
-        <option value="top-left">Сверху слева</option>
-        <option value="top-right">Сверху справа</option>
-        <option value="bottom-center">Снизу по центру</option>
-      </select>
-    </div>
-    <div class="row">
-      <label>Прозрачность мини-чата <span id="chatOpVal">85%</span></label>
-      <input type="range" id="chatOp" min="25" max="100" step="5" value="85" oninput="chatOpVal.textContent=this.value+'%'" onchange="saveCfg()">
-    </div>
-    <div class="row">
-      <label>Время показа сообщения чата <span id="chatSecVal">7 сек</span></label>
-      <input type="range" id="chatSec" min="2" max="20" step="1" value="7" oninput="chatSecVal.textContent=this.value+' сек'" onchange="saveCfg()">
-    </div>
-    <div class="row" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-      <label style="margin:0;cursor:pointer;"><input type="checkbox" id="chatEn" checked onchange="saveCfg()"> Показывать мини-чат поверх игры</label>
-      <select id="chatPos" style="width:auto;" onchange="saveCfg()">
-        <option value="right-top">Чат: Справа сверху</option>
-        <option value="left-top">Чат: Слева сверху</option>
-        <option value="right-bottom">Чат: Справа снизу</option>
-        <option value="left-bottom">Чат: Слева снизу</option>
-      </select>
-    </div>
-    <div class="row">
-      <label>Кнопка быстрого скипа доната</label>
-      <select id="skipKey" onchange="saveCfg()">
-        <option value="F8">F8 (1 кнопка)</option>
-        <option value="F10">F10 (1 кнопка)</option>
-        <option value="F11">F11 (1 кнопка)</option>
-        <option value="End">End (1 кнопка)</option>
-        <option value="Insert">Insert (1 кнопка)</option>
-        <option value="Delete">Delete (1 кнопка)</option>
-        <option value="Pause">Pause (1 кнопка)</option>
-        <option value="Ctrl+Shift+S">Ctrl + Shift + S</option>
-        <option value="none">Выключено</option>
-      </select>
-    </div>
-    <div class="btn-row">
-      <button class="btn" onclick="testDonate('1000')">Тест 1000</button>
-      <button class="btn" onclick="testDonate('5000')">Тест 5000</button>
-      <button class="btn" onclick="testDonate('10000')">Тест 10000</button>
-      <button class="btn sec" onclick="testDonate('chat')">Тест чата</button>
-      <button class="btn sec" id="skipBtn" onclick="skipDonate()">⏭️ Скип (F8)</button>
-    </div>
-  </div>
+  <main class="content">
+    <div class="panel active" id="tab-ui">
+      <h2>Баннер и озвучка</h2>
+      <div class="section">
+        <div class="row">
+          <label>Голос озвучки <span class="val" id="piperBadge" style="font-size:11px;"></span></label>
+          <select id="voice" onchange="saveCfg()">
+            <option value="server">Стандартный (с сервера — Google TTS)</option>
+            <option value="piper">Piper (оффлайн нейросеть на ПК)</option>
+            <option value="svetlana">Светлана (облако Microsoft)</option>
+            <option value="irina">Ирина (встроенная в Windows)</option>
+          </select>
+        </div>
+        <div class="row">
+          <label>Громкость <span class="val" id="volVal">100%</span></label>
+          <input type="range" id="vol" min="0" max="100" value="100" oninput="volVal.textContent=this.value+'%'" onchange="saveCfg()">
+        </div>
+        <div class="row toggle-row">
+          <div><div class="toggle-title">Режим без звука (Мут)</div><div class="toggle-sub">Показывать только текст без аудио</div></div>
+          <label class="switch"><input type="checkbox" id="muted" onchange="saveCfg()"><span class="slider"></span></label>
+        </div>
+      </div>
 
-  <div class="panel" id="tab-goal">
-    <div class="row">
-      <label><span style="color:#d0d0e0;font-weight:400;"><input type="checkbox" id="goalEn" onchange="saveCfg()"> Показывать полоску цели поверх игры</span></label>
-    </div>
-    <div class="row" style="display:flex;gap:10px;">
-      <div style="flex:2;">
-        <label>Название цели</label>
-        <input type="text" id="goalTitle" value="На Аркану" maxlength="40" onchange="saveCfg()" style="width:100%;padding:10px;background:#101018;border:1px solid #2f2f45;color:#fff;border-radius:8px;">
+      <div class="section">
+        <div class="row">
+          <label>Размер баннера и чата <span class="val" id="scaleVal">100%</span></label>
+          <input type="range" id="scale" min="60" max="160" step="5" value="100" oninput="scaleVal.textContent=this.value+'%'" onchange="saveCfg()">
+        </div>
+        <div class="row">
+          <label>Прозрачность баннера доната <span class="val" id="opVal">95%</span></label>
+          <input type="range" id="op" min="25" max="100" step="5" value="95" oninput="opVal.textContent=this.value+'%'" onchange="saveCfg()">
+        </div>
+        <div class="row">
+          <label>Тема рамки баннера</label>
+          <select id="bannerTheme" onchange="saveCfg()">
+            <option value="tiered">По сумме (1000 бирюза, 5000 золото, 10000+ красный)</option>
+            <option value="gold">Всегда золото</option>
+            <option value="neon">Неоновый фиолетовый</option>
+          </select>
+        </div>
+        <div class="row">
+          <label>Время показа доната (минимум) <span class="val" id="donSecVal">5 сек</span></label>
+          <input type="range" id="donSec" min="3" max="15" step="1" value="5" oninput="donSecVal.textContent=this.value+' сек'" onchange="saveCfg()">
+        </div>
+        <div class="row">
+          <label>Позиция доната</label>
+          <select id="pos" onchange="saveCfg()">
+            <option value="top-center">Сверху по центру</option>
+            <option value="top-left">Сверху слева</option>
+            <option value="top-right">Сверху справа</option>
+            <option value="bottom-center">Снизу по центру</option>
+          </select>
+        </div>
       </div>
-      <div style="flex:1;">
-        <label>Сумма цели</label>
-        <input type="number" id="goalTarget" value="50000" min="100" onchange="saveCfg()" style="width:100%;padding:10px;background:#101018;border:1px solid #2f2f45;color:#fff;border-radius:8px;">
-      </div>
-    </div>
-    <div class="row" style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
-      <select id="goalPos" onchange="saveCfg()" style="flex:1;">
-        <option value="left-top">Полоска: Слева сверху</option>
-        <option value="right-top">Полоска: Справа сверху</option>
-        <option value="left-bottom">Полоска: Слева снизу</option>
-        <option value="right-bottom">Полоска: Справа снизу</option>
-      </select>
-      <button class="btn sec" onclick="resetGoal()">Сбросить сбор и топ</button>
-    </div>
-    <div class="row" style="font-size:14px;color:#ffd166;font-weight:700;">Собрано за сессию: <span id="goalCurVal">0</span></div>
-    <div style="font-size:13px;color:#a8a8be;margin-bottom:6px;">Топ донатеров за сессию:</div>
-    <pre id="topBox" style="height:150px;"></pre>
-  </div>
 
-  <div class="panel" id="tab-chat">
-    <div style="margin-bottom:8px;font-size:13px;color:#a8a8be;">Сообщения из чата на сайте (появляются по одному поверх игры на 7 сек):</div>
-    <pre id="chatBox"></pre>
-  </div>
-
-  <div class="panel" id="tab-sounds">
-    <div class="sound-card">
-      <div class="sound-info"><b>От 1000</b><small id="lbl-1000">Стандартный (Worms)</small></div>
-      <div class="btn-row">
-        <input type="file" id="file-1000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('1000', this)">
-        <button class="btn sec" onclick="document.getElementById('file-1000').click()">Выбрать файл</button>
-        <button class="btn sec" onclick="resetSound('1000')">Сброс</button>
-      </div>
-    </div>
-    <div class="sound-card">
-      <div class="sound-info"><b>От 5000</b><small id="lbl-5000">Стандартный (Worms)</small></div>
-      <div class="btn-row">
-        <input type="file" id="file-5000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('5000', this)">
-        <button class="btn sec" onclick="document.getElementById('file-5000').click()">Выбрать файл</button>
-        <button class="btn sec" onclick="resetSound('5000')">Сброс</button>
-      </div>
-    </div>
-    <div class="sound-card">
-      <div class="sound-info"><b>Звук от 10000</b><small id="lbl-10000">Стандартный (Артас)</small></div>
-      <div class="btn-row">
-        <input type="file" id="file-10000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('10000', this)">
-        <button class="btn sec" onclick="document.getElementById('file-10000').click()">Выбрать файл</button>
-        <button class="btn sec" onclick="resetSound('10000')">Сброс</button>
+      <div class="section">
+        <div class="row">
+          <label>Кнопка быстрого скипа доната</label>
+          <select id="skipKey" onchange="saveCfg()">
+            <option value="F8">F8 (1 кнопка)</option>
+            <option value="F10">F10 (1 кнопка)</option>
+            <option value="F11">F11 (1 кнопка)</option>
+            <option value="End">End (1 кнопка)</option>
+            <option value="Insert">Insert (1 кнопка)</option>
+            <option value="Delete">Delete (1 кнопка)</option>
+            <option value="Pause">Pause (1 кнопка)</option>
+            <option value="Ctrl+Shift+S">Ctrl + Shift + S</option>
+            <option value="none">Выключено</option>
+          </select>
+        </div>
+        <div class="btn-row">
+          <button class="btn" onclick="testDonate('1000')">Тест 1000</button>
+          <button class="btn" onclick="testDonate('5000')">Тест 5000</button>
+          <button class="btn" onclick="testDonate('10000')">Тест 10000</button>
+          <button class="btn sec" onclick="testDonate('chat')">Тест чата</button>
+          <button class="btn sec" id="skipBtn" onclick="skipDonate()">⏭️ Скип (F8)</button>
+        </div>
       </div>
     </div>
 
-    <div style="margin:18px 0 10px;font-size:14px;font-weight:700;color:#ffd166;">Стикер или GIF на баннере (по умолчанию пусто)</div>
-    <div class="sound-card">
-      <div class="sound-info"><b>Картинка / GIF от 1000</b><small id="stlbl-1000">Нет (только текст)</small></div>
-      <div class="btn-row">
-        <input type="file" id="stfile-1000" accept=".gif,.png,.jpg,.jpeg" style="display:none" onchange="uploadSticker('1000', this)">
-        <button class="btn sec" onclick="document.getElementById('stfile-1000').click()">Выбрать GIF/PNG</button>
-        <button class="btn sec" onclick="resetSticker('1000')">Убрать</button>
+    <div class="panel" id="tab-goal">
+      <h2>Цель сбора и Топ донатеров</h2>
+      <div class="section">
+        <div class="row toggle-row">
+          <div><div class="toggle-title">Показывать полоску цели поверх игры</div><div class="toggle-sub">По умолчанию выключено</div></div>
+          <label class="switch"><input type="checkbox" id="goalEn" onchange="saveCfg()"><span class="slider"></span></label>
+        </div>
+        <div class="row" style="display:flex;gap:10px;margin-top:12px;">
+          <div style="flex:2;">
+            <label>Название цели</label>
+            <input type="text" id="goalTitle" value="На Аркану" maxlength="40" onchange="saveCfg()">
+          </div>
+          <div style="flex:1;">
+            <label>Сумма цели</label>
+            <input type="number" id="goalTarget" value="50000" min="100" onchange="saveCfg()">
+          </div>
+        </div>
+        <div class="row" style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+          <select id="goalPos" onchange="saveCfg()" style="flex:1;">
+            <option value="left-top">Полоска: Слева сверху</option>
+            <option value="right-top">Полоска: Справа сверху</option>
+            <option value="left-bottom">Полоска: Слева снизу</option>
+            <option value="right-bottom">Полоска: Справа снизу</option>
+          </select>
+          <button class="btn danger" onclick="resetGoal()">Сбросить сбор и топ</button>
+        </div>
+      </div>
+      <div class="section">
+        <div class="row" style="font-size:15px;font-weight:700;color:#fff;">Собрано за сессию: <span class="val" id="goalCurVal">0</span></div>
+        <pre id="topBox" style="height:200px;"></pre>
       </div>
     </div>
-    <div class="sound-card">
-      <div class="sound-info"><b>Картинка / GIF от 5000</b><small id="stlbl-5000">Нет (только текст)</small></div>
-      <div class="btn-row">
-        <input type="file" id="stfile-5000" accept=".gif,.png,.jpg,.jpeg" style="display:none" onchange="uploadSticker('5000', this)">
-        <button class="btn sec" onclick="document.getElementById('stfile-5000').click()">Выбрать GIF/PNG</button>
-        <button class="btn sec" onclick="resetSticker('5000')">Убрать</button>
-      </div>
-    </div>
-    <div class="sound-card">
-      <div class="sound-info"><b>Картинка / GIF от 10000</b><small id="stlbl-10000">Нет (только текст)</small></div>
-      <div class="btn-row">
-        <input type="file" id="stfile-10000" accept=".gif,.png,.jpg,.jpeg" style="display:none" onchange="uploadSticker('10000', this)">
-        <button class="btn sec" onclick="document.getElementById('stfile-10000').click()">Выбрать GIF/PNG</button>
-        <button class="btn sec" onclick="resetSticker('10000')">Убрать</button>
-      </div>
-    </div>
-  </div>
 
-  <div class="panel" id="tab-logs">
-    <div style="margin-bottom:8px;font-size:13px;color:#a8a8be;">Сервер: <span id="srvUrl">-</span></div>
-    <pre id="logsBox"></pre>
-  </div>
-
-  <div class="panel" id="tab-update">
-    <div class="row"><label>Текущая версия: <span id="curVer">-</span></label></div>
-    <div class="row"><label>Последняя на GitHub: <span id="latVer">-</span></label></div>
-    <div class="row"><label><span style="color:#d0d0e0;font-weight:400;"><input type="checkbox" id="autoUpd" checked onchange="saveCfg()"> Автообновление (проверка каждые 3 мин)</span></label></div>
-    <div class="row" style="font-size:13px;color:#a8a8be;" id="updStatus">Нажми «Проверить обновления».</div>
-    <pre id="updNotes" style="height:120px;margin-bottom:14px;"></pre>
-    <div class="btn-row">
-      <button class="btn sec" onclick="checkUpd()">Проверить обновления</button>
-      <button class="btn" id="updBtn" style="display:none;" onclick="applyUpd()">Обновить и перезапустить</button>
+    <div class="panel" id="tab-chat">
+      <h2>Мини-чат поверх игры</h2>
+      <div class="section">
+        <div class="row toggle-row">
+          <div><div class="toggle-title">Показывать мини-чат поверх игры</div><div class="toggle-sub">Всплывает по одному сообщению</div></div>
+          <label class="switch"><input type="checkbox" id="chatEn" checked onchange="saveCfg()"><span class="slider"></span></label>
+        </div>
+        <div class="row" style="margin-top:12px;">
+          <label>Прозрачность мини-чата <span class="val" id="chatOpVal">85%</span></label>
+          <input type="range" id="chatOp" min="25" max="100" step="5" value="85" oninput="chatOpVal.textContent=this.value+'%'" onchange="saveCfg()">
+        </div>
+        <div class="row">
+          <label>Время показа сообщения чата <span class="val" id="chatSecVal">7 сек</span></label>
+          <input type="range" id="chatSec" min="2" max="20" step="1" value="7" oninput="chatSecVal.textContent=this.value+' сек'" onchange="saveCfg()">
+        </div>
+        <div class="row">
+          <label>Позиция мини-чата</label>
+          <select id="chatPos" onchange="saveCfg()">
+            <option value="right-top">Справа сверху</option>
+            <option value="left-top">Слева сверху</option>
+            <option value="right-bottom">Справа снизу</option>
+            <option value="left-bottom">Слева снизу</option>
+          </select>
+        </div>
+      </div>
+      <div class="section">
+        <pre id="chatBox" style="height:220px;"></pre>
+      </div>
     </div>
-  </div>
-</div>
+
+    <div class="panel" id="tab-sounds">
+      <h2>Звуки и GIF-стикеры</h2>
+      <div class="section">
+        <div class="sound-card">
+          <div class="sound-info"><b>Звук от 1000</b><small id="lbl-1000">Стандартный (Worms)</small></div>
+          <div class="btn-row">
+            <input type="file" id="file-1000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('1000', this)">
+            <button class="btn sec" onclick="document.getElementById('file-1000').click()">Выбрать файл</button>
+            <button class="btn sec" onclick="resetSound('1000')">Сброс</button>
+          </div>
+        </div>
+        <div class="sound-card">
+          <div class="sound-info"><b>Звук от 5000</b><small id="lbl-5000">Стандартный (Worms)</small></div>
+          <div class="btn-row">
+            <input type="file" id="file-5000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('5000', this)">
+            <button class="btn sec" onclick="document.getElementById('file-5000').click()">Выбрать файл</button>
+            <button class="btn sec" onclick="resetSound('5000')">Сброс</button>
+          </div>
+        </div>
+        <div class="sound-card" style="margin-bottom:0;">
+          <div class="sound-info"><b>Звук от 10000</b><small id="lbl-10000">Стандартный (Артас)</small></div>
+          <div class="btn-row">
+            <input type="file" id="file-10000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('10000', this)">
+            <button class="btn sec" onclick="document.getElementById('file-10000').click()">Выбрать файл</button>
+            <button class="btn sec" onclick="resetSound('10000')">Сброс</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="sound-card">
+          <div class="sound-info"><b>Картинка / GIF от 1000</b><small id="stlbl-1000">Нет (только текст)</small></div>
+          <div class="btn-row">
+            <input type="file" id="stfile-1000" accept=".gif,.png,.jpg,.jpeg" style="display:none" onchange="uploadSticker('1000', this)">
+            <button class="btn sec" onclick="document.getElementById('stfile-1000').click()">Выбрать GIF/PNG</button>
+            <button class="btn sec" onclick="resetSticker('1000')">Убрать</button>
+          </div>
+        </div>
+        <div class="sound-card">
+          <div class="sound-info"><b>Картинка / GIF от 5000</b><small id="stlbl-5000">Нет (только текст)</small></div>
+          <div class="btn-row">
+            <input type="file" id="stfile-5000" accept=".gif,.png,.jpg,.jpeg" style="display:none" onchange="uploadSticker('5000', this)">
+            <button class="btn sec" onclick="document.getElementById('stfile-5000').click()">Выбрать GIF/PNG</button>
+            <button class="btn sec" onclick="resetSticker('5000')">Убрать</button>
+          </div>
+        </div>
+        <div class="sound-card" style="margin-bottom:0;">
+          <div class="sound-info"><b>Картинка / GIF от 10000</b><small id="stlbl-10000">Нет (только текст)</small></div>
+          <div class="btn-row">
+            <input type="file" id="stfile-10000" accept=".gif,.png,.jpg,.jpeg" style="display:none" onchange="uploadSticker('10000', this)">
+            <button class="btn sec" onclick="document.getElementById('stfile-10000').click()">Выбрать GIF/PNG</button>
+            <button class="btn sec" onclick="resetSticker('10000')">Убрать</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" id="tab-logs">
+      <h2>Логи подключения</h2>
+      <div class="section">
+        <div style="margin-bottom:10px;font-size:13px;color:var(--text-muted);">Сервер: <span id="srvUrl" style="color:#fff;">-</span></div>
+        <pre id="logsBox"></pre>
+      </div>
+    </div>
+
+    <div class="panel" id="tab-update">
+      <h2>Обновления приложения</h2>
+      <div class="section">
+        <div class="row"><label>Текущая версия <span class="val" id="curVer">-</span></label></div>
+        <div class="row"><label>Последняя на GitHub <span class="val" id="latVer">-</span></label></div>
+        <div class="row toggle-row">
+          <div><div class="toggle-title">Автообновление (каждые 3 мин)</div><div class="toggle-sub">Ставит обновления тихо, пока не идёт донат</div></div>
+          <label class="switch"><input type="checkbox" id="autoUpd" checked onchange="saveCfg()"><span class="slider"></span></label>
+        </div>
+        <div class="row" style="font-size:13px;color:var(--text-muted);margin-top:10px;" id="updStatus">Нажми «Проверить обновления».</div>
+        <pre id="updNotes" style="height:120px;margin-bottom:14px;"></pre>
+        <div class="btn-row">
+          <button class="btn sec" onclick="checkUpd()">Проверить обновления</button>
+          <button class="btn" id="updBtn" style="display:none;" onclick="applyUpd()">Обновить и перезапустить</button>
+        </div>
+      </div>
+    </div>
+  </main>
 
 <script>
 let cfgLoaded = false;
@@ -2855,10 +2964,10 @@ async function refresh() {
   try {
     const r = await fetch('/api/state');
     const d = await r.json();
-    const b = document.getElementById('statusBadge');
-    b.textContent = d.connected ? '🟢 Подключено' : '🔴 Нет связи';
-    b.className = 'badge ' + (d.connected ? 'ok' : 'err');
+    document.getElementById('statusDot').className = 'dot ' + (d.connected ? 'ok' : 'err');
+    document.getElementById('statusText').textContent = d.connected ? 'Подключено' : 'Нет связи';
     document.getElementById('srvUrl').textContent = d.serverUrl || '-';
+    document.getElementById('piperBadge').textContent = d.piperInstalled ? 'Piper установлен' : 'Piper не найден (нужен установщик)';
     if (!cfgLoaded && d.config) {
       document.getElementById('vol').value = d.config.volumePercent;
       document.getElementById('volVal').textContent = d.config.volumePercent + '%';

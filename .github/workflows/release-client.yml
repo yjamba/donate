@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -22,16 +22,35 @@ jobs:
           go-version: '1.23'
 
       - name: Generate Windows .exe icon resource
+        shell: pwsh
         run: |
           go install github.com/akavel/rsrc@latest
-          "$(go env GOPATH)/bin/rsrc" -ico client-win/icon.ico -o client-win/rsrc_windows_amd64.syso
+          $gopath = go env GOPATH
+          & "$gopath\bin\rsrc.exe" -ico client-win/icon.ico -o client-win/rsrc_windows_amd64.syso
 
       - name: Build DonateOverlay.exe
+        shell: pwsh
         run: |
-          SHORT_SHA="${GITHUB_SHA::7}"
-          GOOS=windows GOARCH=amd64 go build \
-            -ldflags="-H=windowsgui -s -w -X main.Version=${SHORT_SHA} -X main.GistID=5038c2f1d9423b5dd695577d837853b3 -X main.GitHubRepo=${GITHUB_REPOSITORY}" \
-            -o DonateOverlay.exe ./client-win
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          go build -ldflags="-H=windowsgui -s -w -X main.Version=$shortSha -X main.GistID=5038c2f1d9423b5dd695577d837853b3 -X main.GitHubRepo=${{ github.repository }}" -o DonateOverlay.exe ./client-win
+
+      - name: Download Piper TTS for Windows installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path client-win/tts | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip" -OutFile piper.zip
+          Expand-Archive -Path piper.zip -DestinationPath piper_tmp -Force
+          Copy-Item -Path "piper_tmp/piper/*" -Destination "client-win/tts/" -Recurse -Force
+          Invoke-WebRequest -Uri "https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/irina/medium/ru_RU-irina-medium.onnx" -OutFile "client-win/tts/ru_RU-irina-medium.onnx"
+          Invoke-WebRequest -Uri "https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/irina/medium/ru_RU-irina-medium.onnx.json" -OutFile "client-win/tts/ru_RU-irina-medium.onnx.json"
+
+      - name: Build DonateOverlaySetup.exe (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" client-win/installer.iss
 
       - name: Publish to GitHub Release (latest)
         uses: softprops/action-gh-release@v2
@@ -39,8 +58,10 @@ jobs:
           tag_name: latest
           name: DonateOverlay Latest
           body: |
-            Автосборка клиента DonateOverlay.exe
+            Автосборка клиента DonateOverlay.exe и установщика DonateOverlaySetup.exe (с оффлайн-озвучкой Piper)
             Коммит: ${{ github.sha }}
-          files: DonateOverlay.exe
+          files: |
+            DonateOverlay.exe
+            client-win/Output/DonateOverlaySetup.exe
           prerelease: false
           make_latest: true
