@@ -2083,7 +2083,11 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 				} else {
 					log.Printf("💸 Прилетел донат: %s (%s): %s", ev.Name, ev.Amount, ev.Message)
 				}
-				recordDonationStats(ev.Name, ev.Amount)
+				donorName := ev.Name
+				if ev.DiscordName != "" {
+					donorName = ev.DiscordName
+				}
+				recordDonationStats(donorName, ev.Amount)
 				queue <- ev
 			}
 		}
