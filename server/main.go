@@ -134,16 +134,26 @@ var (
 	donateCooldownMu sync.Mutex
 	lastDonateByIP   = make(map[string]time.Time)
 
-	authMu          sync.Mutex
-	discordClientID string
-	discordSecret   string
-	sessions        = make(map[string]string)  // sessionToken -> discordUserID
-	viewers         = make(map[string]*Viewer) // discordUserID -> Viewer
-	oauthStates     = make(map[string]time.Time)
+	authMu           sync.Mutex
+	discordClientID  string
+	discordSecret    string
+	syncSecret       string
+	serverBootID     = randomHex(8)
+	balancesRestored bool
+	sessions         = make(map[string]string)  // sessionToken -> discordUserID
+	viewers          = make(map[string]*Viewer) // discordUserID -> Viewer
+	oauthStates      = make(map[string]time.Time)
 
 	overlayMu       sync.Mutex
 	lastOverlayPoll time.Time
 )
+
+type BalanceRecord struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	AvatarURL string `json:"avatarUrl"`
+	Coins     int64  `json:"coins"`
+}
 
 func convertToWav(srcPath, key string) string {
 	out := filepath.Join(audioDir, "preset_"+key+".wav")
@@ -456,6 +466,7 @@ func main() {
 	pinCode := strings.TrimSpace(os.Getenv("PIN_CODE"))
 	discordClientID = strings.TrimSpace(os.Getenv("DISCORD_CLIENT_ID"))
 	discordSecret = strings.TrimSpace(os.Getenv("DISCORD_CLIENT_SECRET"))
+	syncSecret = strings.TrimSpace(os.Getenv("SYNC_SECRET"))
 
 	port := flag.Int("port", defaultPort, "HTTP port")
 	soundsBase := flag.String("sounds-dir", "..", "Base directory with sound files")
@@ -821,6 +832,90 @@ func main() {
 				flusher.Flush()
 			}
 		}
+	})
+
+	mux.HandleFunc("/api/balances", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if syncSecret != "" && r.Header.Get("X-Sync-Secret") != syncSecret {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		authMu.Lock()
+		list := make([]BalanceRecord, 0, len(viewers))
+		for _, v := range viewers {
+			list = append(list, BalanceRecord{
+				ID:        v.ID,
+				Name:      v.Name,
+				AvatarURL: v.AvatarURL,
+				Coins:     v.Coins,
+			})
+		}
+		restored := balancesRestored
+		authMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"bootId":   serverBootID,
+			"restored": restored,
+			"balances": list,
+		})
+	})
+
+	mux.HandleFunc("/api/balances/restore", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if syncSecret != "" && r.Header.Get("X-Sync-Secret") != syncSecret {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Balances []BalanceRecord `json:"balances"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid JSON", http.StatusBadRequest)
+			return
+		}
+		authMu.Lock()
+		if balancesRestored {
+			authMu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "alreadyRestored": true})
+			return
+		}
+		restoredCount := 0
+		for _, b := range req.Balances {
+			id := strings.TrimSpace(b.ID)
+			if id == "" || b.Coins < 0 {
+				continue
+			}
+			if v, ok := viewers[id]; ok {
+				v.Coins = b.Coins
+				if b.Name != "" {
+					v.Name = b.Name
+				}
+				if b.AvatarURL != "" {
+					v.AvatarURL = b.AvatarURL
+				}
+			} else {
+				viewers[id] = &Viewer{
+					ID:            id,
+					Name:          b.Name,
+					AvatarURL:     b.AvatarURL,
+					Coins:         b.Coins,
+					LastHeartbeat: time.Now(),
+				}
+			}
+			restoredCount++
+		}
+		balancesRestored = true
+		authMu.Unlock()
+		log.Printf("Restored %d viewer balances from client", restoredCount)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "restoredCount": restoredCount})
 	})
 
 	mux.HandleFunc("/api/donate", func(w http.ResponseWriter, r *http.Request) {

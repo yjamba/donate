@@ -79,6 +79,7 @@ type AppConfig struct {
 	GoalTarget         int64  `json:"goalTarget"`
 	GoalPosition       string `json:"goalPosition"`
 	BannerTheme        string `json:"bannerTheme"` // tiered, gold, neon
+	SyncSecret         string `json:"syncSecret"`
 }
 
 const (
@@ -2183,6 +2184,93 @@ func applyGitHubUpdate(downloadURL string) error {
 	return nil
 }
 
+type BalanceRecord struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	AvatarURL string `json:"avatarUrl"`
+	Coins     int64  `json:"coins"`
+}
+
+func balancesFilePath() string {
+	return filepath.Join(exeDir(), "balances.json")
+}
+
+func loadLocalBalances() []BalanceRecord {
+	data, err := os.ReadFile(balancesFilePath())
+	if err != nil {
+		return nil
+	}
+	var list []BalanceRecord
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil
+	}
+	return list
+}
+
+func saveLocalBalances(list []BalanceRecord) {
+	if len(list) == 0 {
+		return
+	}
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(balancesFilePath(), data, 0644)
+}
+
+func balanceSyncLoop(flagServer string) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	time.Sleep(2 * time.Second)
+	for {
+		baseURL := resolveServerURL(flagServer, false)
+		secret := strings.TrimSpace(getConfig().SyncSecret)
+
+		req, err := http.NewRequest(http.MethodGet, baseURL+"/api/balances", nil)
+		if err == nil {
+			if secret != "" {
+				req.Header.Set("X-Sync-Secret", secret)
+			}
+			resp, err := client.Do(req)
+			if err == nil {
+				if resp.StatusCode == http.StatusOK {
+					var payload struct {
+						BootID   string          `json:"bootId"`
+						Restored bool            `json:"restored"`
+						Balances []BalanceRecord `json:"balances"`
+					}
+					if json.NewDecoder(resp.Body).Decode(&payload) == nil {
+						if !payload.Restored {
+							local := loadLocalBalances()
+							if len(local) > 0 {
+								body, _ := json.Marshal(map[string]any{"balances": local})
+								rReq, rErr := http.NewRequest(http.MethodPost, baseURL+"/api/balances/restore", strings.NewReader(string(body)))
+								if rErr == nil {
+									rReq.Header.Set("Content-Type", "application/json")
+									if secret != "" {
+										rReq.Header.Set("X-Sync-Secret", secret)
+									}
+									if rResp, rErr2 := client.Do(rReq); rErr2 == nil {
+										rResp.Body.Close()
+										if rResp.StatusCode == http.StatusOK {
+											log.Printf("💰 Восстановлено балансов зрителей на сервере: %d", len(local))
+										}
+									}
+								}
+							} else if len(payload.Balances) > 0 {
+								saveLocalBalances(payload.Balances)
+							}
+						} else if len(payload.Balances) > 0 {
+							saveLocalBalances(payload.Balances)
+						}
+					}
+				}
+				resp.Body.Close()
+			}
+		}
+		time.Sleep(25 * time.Second)
+	}
+}
+
 func logShipperLoop(flagServer string) {
 	client := &http.Client{Timeout: 8 * time.Second}
 	for {
@@ -2682,6 +2770,7 @@ func main() {
 	}
 	go workerLoop(*flagServer, queue)
 	go logShipperLoop(*flagServer)
+	go balanceSyncLoop(*flagServer)
 	go autoUpdateLoop()
 	startLocalUI(queue, !*flagSilent)
 
@@ -2995,6 +3084,10 @@ const settingsPageHTML = `<!DOCTYPE html>
       <h2>Логи подключения</h2>
       <div class="section">
         <div style="margin-bottom:10px;font-size:13px;color:var(--text-muted);">Сервер: <span id="srvUrl" style="color:#fff;">-</span></div>
+        <div class="row" style="margin-bottom:12px;">
+          <label>Ключ синхронизации балансов (SYNC_SECRET)</label>
+          <input type="password" id="syncSecret" placeholder="Такой же как SYNC_SECRET на Render (если задан)" onchange="saveCfg()">
+        </div>
         <pre id="logsBox"></pre>
       </div>
     </div>
@@ -3061,6 +3154,7 @@ async function refresh() {
       document.getElementById('goalTitle').value = d.config.goalTitle || 'На Аркану';
       document.getElementById('goalTarget').value = d.config.goalTarget || 50000;
       document.getElementById('goalPos').value = d.config.goalPosition || 'left-top';
+      document.getElementById('syncSecret').value = d.config.syncSecret || '';
       cfgLoaded = true;
     }
     document.getElementById('goalCurVal').textContent = (d.goalCurrent || 0) + ' / ' + (d.config ? (d.config.goalTarget || 50000) : 50000);
@@ -3103,7 +3197,8 @@ async function saveCfg() {
       goalEnabled: document.getElementById('goalEn').checked,
       goalTitle: document.getElementById('goalTitle').value,
       goalTarget: parseInt(document.getElementById('goalTarget').value) || 50000,
-      goalPosition: document.getElementById('goalPos').value
+      goalPosition: document.getElementById('goalPos').value,
+      syncSecret: document.getElementById('syncSecret').value.trim()
     })
   });
   document.getElementById('skipBtn').textContent = '⏭️ Скип (' + document.getElementById('skipKey').value + ')';
