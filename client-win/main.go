@@ -1196,19 +1196,6 @@ func startLocalUI(queue chan DonateEvent) {
 		fmt.Fprint(w, `{"ok":true}`)
 	})
 
-	mux.HandleFunc("/api/quit", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"ok":true}`)
-		go func() {
-			time.Sleep(200 * time.Millisecond)
-			os.Exit(0)
-		}()
-	})
-
 	mux.HandleFunc("/api/test", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -1235,19 +1222,6 @@ func startLocalUI(queue chan DonateEvent) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"ok":true}`)
-	})
-
-	mux.HandleFunc("/api/quit", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"ok":true}`)
-		go func() {
-			time.Sleep(200 * time.Millisecond)
-			os.Exit(0)
-		}()
 	})
 
 	mux.HandleFunc("/api/upload-sound", func(w http.ResponseWriter, r *http.Request) {
@@ -1305,19 +1279,6 @@ func startLocalUI(queue chan DonateEvent) {
 		log.Printf("🎵 Загружен свой звук для %s: %s", tier, header.Filename)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"ok":true}`)
-	})
-
-	mux.HandleFunc("/api/quit", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"ok":true}`)
-		go func() {
-			time.Sleep(200 * time.Millisecond)
-			os.Exit(0)
-		}()
 	})
 
 	mux.HandleFunc("/api/update/check", func(w http.ResponseWriter, r *http.Request) {
