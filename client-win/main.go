@@ -60,6 +60,7 @@ type AppConfig struct {
 	Muted              bool   `json:"muted"`
 	Voice              string `json:"voice"` // server, svetlana, irina
 	SkipHotkey         string `json:"skipHotkey"`
+	AutoUpdate         bool   `json:"autoUpdate"`
 }
 
 const (
@@ -222,6 +223,7 @@ var (
 		Muted:              false,
 		Voice:              "server",
 		SkipHotkey:         "F8",
+		AutoUpdate:         true,
 	}
 )
 
@@ -279,6 +281,7 @@ func loadConfig() {
 		Muted              bool   `json:"muted"`
 		Voice              string `json:"voice"`
 		SkipHotkey         string `json:"skipHotkey"`
+		AutoUpdate         *bool  `json:"autoUpdate"`
 	}
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return
@@ -317,6 +320,9 @@ func loadConfig() {
 	}
 	if loaded.SkipHotkey != "" {
 		appCfg.SkipHotkey = loaded.SkipHotkey
+	}
+	if loaded.AutoUpdate != nil {
+		appCfg.AutoUpdate = *loaded.AutoUpdate
 	}
 	cfgMu.Unlock()
 }
@@ -1281,7 +1287,21 @@ type UpdateInfo struct {
 	Error          string `json:"error,omitempty"`
 }
 
+var (
+	updCacheMu    sync.Mutex
+	cachedUpdInfo UpdateInfo
+	lastUpdCheck  time.Time
+)
+
 func checkGitHubUpdate() UpdateInfo {
+	updCacheMu.Lock()
+	if !lastUpdCheck.IsZero() && time.Since(lastUpdCheck) < 60*time.Second {
+		cached := cachedUpdInfo
+		updCacheMu.Unlock()
+		return cached
+	}
+	updCacheMu.Unlock()
+
 	info := UpdateInfo{CurrentVersion: Version}
 	client := &http.Client{Timeout: 10 * time.Second}
 	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/tags/latest", GitHubRepo)
@@ -1335,6 +1355,10 @@ func checkGitHubUpdate() UpdateInfo {
 	} else if info.DownloadURL != "" && Version == "dev" {
 		info.HasUpdate = true
 	}
+	updCacheMu.Lock()
+	cachedUpdInfo = info
+	lastUpdCheck = time.Now()
+	updCacheMu.Unlock()
 	return info
 }
 
@@ -1392,6 +1416,30 @@ func applyGitHubUpdate(downloadURL string) error {
 		os.Exit(0)
 	}()
 	return nil
+}
+
+func autoUpdateLoop() {
+	if Version == "dev" {
+		return
+	}
+	time.Sleep(30 * time.Second)
+	for {
+		if getConfig().AutoUpdate {
+			info := checkGitHubUpdate()
+			if info.Error == "" && info.HasUpdate && info.DownloadURL != "" {
+				skipMu.Lock()
+				busy := skipCh != nil
+				skipMu.Unlock()
+				if !busy {
+					log.Printf("🔄 Найдено обновление (%s -> %s), устанавливаю автоматически...", Version, info.LatestCommit)
+					if err := applyGitHubUpdate(info.DownloadURL); err != nil {
+						log.Printf("Автообновление не удалось: %v", err)
+					}
+				}
+			}
+		}
+		time.Sleep(3 * time.Minute)
+	}
 }
 
 func startLocalUI(queue chan DonateEvent) {
@@ -1730,6 +1778,7 @@ func main() {
 		DurationMs: 3500,
 	}
 	go workerLoop(*flagServer, queue)
+	go autoUpdateLoop()
 	startLocalUI(queue)
 
 	var msg MSG
@@ -1911,6 +1960,7 @@ const settingsPageHTML = `<!DOCTYPE html>
   <div class="panel" id="tab-update">
     <div class="row"><label>Текущая версия: <span id="curVer">-</span></label></div>
     <div class="row"><label>Последняя на GitHub: <span id="latVer">-</span></label></div>
+    <div class="row"><label><span style="color:#d0d0e0;font-weight:400;"><input type="checkbox" id="autoUpd" checked onchange="saveCfg()"> Автообновление (проверка каждые 3 мин)</span></label></div>
     <div class="row" style="font-size:13px;color:#a8a8be;" id="updStatus">Нажми «Проверить обновления».</div>
     <pre id="updNotes" style="height:120px;margin-bottom:14px;"></pre>
     <div class="btn-row">
@@ -1957,6 +2007,7 @@ async function refresh() {
       document.getElementById('chatPos').value = d.config.chatPosition || 'right-top';
       document.getElementById('skipKey').value = d.config.skipHotkey || 'F8';
       document.getElementById('skipBtn').textContent = '⏭️ Скип (' + (d.config.skipHotkey || 'F8') + ')';
+      document.getElementById('autoUpd').checked = d.config.autoUpdate !== false;
       cfgLoaded = true;
     }
     const def = {'1000':'Стандартный (Worms)','5000':'Стандартный (Worms)','10000':'Стандартный (Артас)'};
@@ -1988,7 +2039,8 @@ async function saveCfg() {
       chatSec: parseInt(document.getElementById('chatSec').value),
       chatEnabled: document.getElementById('chatEn').checked,
       chatPosition: document.getElementById('chatPos').value,
-      skipHotkey: document.getElementById('skipKey').value
+      skipHotkey: document.getElementById('skipKey').value,
+      autoUpdate: document.getElementById('autoUpd').checked
     })
   });
   document.getElementById('skipBtn').textContent = '⏭️ Скип (' + document.getElementById('skipKey').value + ')';
