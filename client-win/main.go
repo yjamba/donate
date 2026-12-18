@@ -59,6 +59,7 @@ type AppConfig struct {
 	ChatPosition       string `json:"chatPosition"` // right-top, left-top, right-bottom, left-bottom
 	Muted              bool   `json:"muted"`
 	Voice              string `json:"voice"` // server, svetlana, irina
+	SkipHotkey         string `json:"skipHotkey"`
 }
 
 const (
@@ -79,9 +80,10 @@ const (
 	WM_DESTROY  = 0x0002
 	WM_PAINT    = 0x000F
 	WM_HOTKEY   = 0x0312
-	WM_APP      = 0x8000
-	WM_APP_SHOW = WM_APP + 1
-	WM_APP_HIDE = WM_APP + 2
+	WM_APP        = 0x8000
+	WM_APP_SHOW   = WM_APP + 1
+	WM_APP_HIDE   = WM_APP + 2
+	WM_APP_REBIND = WM_APP + 3
 
 	SM_CXSCREEN = 0
 	SM_CYSCREEN = 1
@@ -132,6 +134,7 @@ var (
 	procDispatchMessageW      = user32.NewProc("DispatchMessageW")
 	procPostMessageW          = user32.NewProc("PostMessageW")
 	procRegisterHotKey        = user32.NewProc("RegisterHotKey")
+	procUnregisterHotKey      = user32.NewProc("UnregisterHotKey")
 	procPostQuitMessage       = user32.NewProc("PostQuitMessage")
 	procDrawTextW             = user32.NewProc("DrawTextW")
 
@@ -218,6 +221,7 @@ var (
 		ChatPosition:       "right-top",
 		Muted:              false,
 		Voice:              "server",
+		SkipHotkey:         "F8",
 	}
 )
 
@@ -274,6 +278,7 @@ func loadConfig() {
 		ChatPosition       string `json:"chatPosition"`
 		Muted              bool   `json:"muted"`
 		Voice              string `json:"voice"`
+		SkipHotkey         string `json:"skipHotkey"`
 	}
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return
@@ -309,6 +314,9 @@ func loadConfig() {
 	appCfg.Muted = loaded.Muted
 	if loaded.Voice != "" {
 		appCfg.Voice = loaded.Voice
+	}
+	if loaded.SkipHotkey != "" {
+		appCfg.SkipHotkey = loaded.SkipHotkey
 	}
 	cfgMu.Unlock()
 }
@@ -352,6 +360,9 @@ func saveConfig(c AppConfig) {
 	}
 	if c.Voice == "" {
 		c.Voice = "server"
+	}
+	if c.SkipHotkey == "" {
+		c.SkipHotkey = "F8"
 	}
 
 	cfgMu.Lock()
@@ -467,6 +478,9 @@ func chatWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case WM_APP_HIDE:
 		procShowWindow.Call(hwnd, SW_HIDE)
 		return 0
+	case WM_APP_REBIND:
+		applySkipHotkey(hwnd)
+		return 0
 	case WM_HOTKEY:
 		triggerSkip()
 		return 0
@@ -576,6 +590,39 @@ func utf16Ptr(s string) *uint16 {
 	return p
 }
 
+func applySkipHotkey(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	procUnregisterHotKey.Call(hwnd, 1)
+	hk := getConfig().SkipHotkey
+	var mod, vk uintptr
+	switch hk {
+	case "none":
+		return
+	case "F8":
+		vk = 0x77
+	case "F10":
+		vk = 0x79
+	case "F11":
+		vk = 0x7A
+	case "End":
+		vk = 0x23
+	case "Insert":
+		vk = 0x2D
+	case "Delete":
+		vk = 0x2E
+	case "Pause":
+		vk = 0x13
+	case "Ctrl+Shift+S":
+		mod = 0x0006
+		vk = 0x53
+	default:
+		vk = 0x77 // F8
+	}
+	procRegisterHotKey.Call(hwnd, 1, mod, vk)
+}
+
 func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
 	case WM_APP_SHOW:
@@ -586,6 +633,9 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case WM_APP_HIDE:
 		procShowWindow.Call(hwnd, SW_HIDE)
+		return 0
+	case WM_APP_REBIND:
+		applySkipHotkey(hwnd)
 		return 0
 	case WM_HOTKEY:
 		triggerSkip()
@@ -1350,6 +1400,9 @@ func startLocalUI(queue chan DonateEvent) {
 			return
 		}
 		saveConfig(c)
+		if mainHwnd != 0 {
+			procPostMessageW.Call(mainHwnd, WM_APP_REBIND, 0, 0)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"ok":true}`)
 	})
@@ -1588,8 +1641,7 @@ func main() {
 	alpha := byte(c.OpacityPercent * 255 / 100)
 	procSetLayeredWindowAttrs.Call(hwnd, colorKey, uintptr(alpha), LWA_COLORKEY|LWA_ALPHA)
 	procShowWindow.Call(hwnd, SW_HIDE)
-	// Global hotkey Ctrl+Shift+S (MOD_CONTROL|MOD_SHIFT = 0x0006, 'S' = 0x53) to skip current donation
-	procRegisterHotKey.Call(hwnd, 1, 0x0006, 0x53)
+	applySkipHotkey(hwnd)
 
 	// Create secondary transparent click-through overlay window for mini-chat
 	chatClass := utf16Ptr("DonateChatWindowClass")
@@ -1743,12 +1795,26 @@ const settingsPageHTML = `<!DOCTYPE html>
         <option value="left-bottom">Чат: Слева снизу</option>
       </select>
     </div>
+    <div class="row">
+      <label>Кнопка быстрого скипа доната</label>
+      <select id="skipKey" onchange="saveCfg()">
+        <option value="F8">F8 (1 кнопка)</option>
+        <option value="F10">F10 (1 кнопка)</option>
+        <option value="F11">F11 (1 кнопка)</option>
+        <option value="End">End (1 кнопка)</option>
+        <option value="Insert">Insert (1 кнопка)</option>
+        <option value="Delete">Delete (1 кнопка)</option>
+        <option value="Pause">Pause (1 кнопка)</option>
+        <option value="Ctrl+Shift+S">Ctrl + Shift + S</option>
+        <option value="none">Выключено</option>
+      </select>
+    </div>
     <div class="btn-row">
       <button class="btn" onclick="testDonate('1000')">Тест 1000</button>
       <button class="btn" onclick="testDonate('5000')">Тест 5000</button>
       <button class="btn" onclick="testDonate('10000')">Тест 10000</button>
       <button class="btn sec" onclick="testDonate('chat')">Тест чата</button>
-      <button class="btn sec" onclick="skipDonate()">⏭️ Скип (Ctrl+Shift+S)</button>
+      <button class="btn sec" id="skipBtn" onclick="skipDonate()">⏭️ Скип (F8)</button>
     </div>
   </div>
 
@@ -1836,6 +1902,8 @@ async function refresh() {
       document.getElementById('chatSecVal').textContent = (d.config.chatSec || 7) + ' сек';
       document.getElementById('chatEn').checked = d.config.chatEnabled !== false;
       document.getElementById('chatPos').value = d.config.chatPosition || 'right-top';
+      document.getElementById('skipKey').value = d.config.skipHotkey || 'F8';
+      document.getElementById('skipBtn').textContent = '⏭️ Скип (' + (d.config.skipHotkey || 'F8') + ')';
       cfgLoaded = true;
     }
     const def = {'1000':'Стандартный (Worms)','5000':'Стандартный (Worms)','10000':'Стандартный (Артас)'};
@@ -1866,9 +1934,11 @@ async function saveCfg() {
       chatOpacityPercent: parseInt(document.getElementById('chatOp').value),
       chatSec: parseInt(document.getElementById('chatSec').value),
       chatEnabled: document.getElementById('chatEn').checked,
-      chatPosition: document.getElementById('chatPos').value
+      chatPosition: document.getElementById('chatPos').value,
+      skipHotkey: document.getElementById('skipKey').value
     })
   });
+  document.getElementById('skipBtn').textContent = '⏭️ Скип (' + document.getElementById('skipKey').value + ')';
 }
 
 async function testDonate(tier) {
