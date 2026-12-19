@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -135,6 +136,7 @@ var (
 	stickersDir  string
 	stickerFiles []string
 	stickerSet   = make(map[string]bool)
+	assetsDir    string
 	numRe        = regexp.MustCompile(`\d+`)
 
 	clientLogsMu sync.Mutex
@@ -234,6 +236,67 @@ func loadStickers() {
 	}
 	sort.Strings(stickerFiles)
 	log.Printf("Loaded %d stickers from %s", len(stickerFiles), stickersDir)
+}
+
+func loadAssets() {
+	for _, cand := range []string{"assets", filepath.Join("..", "assets"), "/app/assets"} {
+		if st, err := os.Stat(cand); err == nil && st.IsDir() {
+			assetsDir = cand
+			break
+		}
+	}
+	if assetsDir != "" {
+		log.Printf("Serving 3D assets from %s", assetsDir)
+	}
+}
+
+type WheelSector struct {
+	Label     string `json:"label"`
+	Color     string `json:"color"`
+	Payout    int64  `json:"payout"`
+	SpinAgain bool   `json:"spinAgain,omitempty"`
+	Weight    int    `json:"-"`
+}
+
+const wheelSpinCost int64 = 50
+
+var wheelSectors = []WheelSector{
+	{Label: "ПУСТО", Color: "#1d3557", Payout: 0, Weight: 18},
+	{Label: "+25 ₿", Color: "#2b6cb0", Payout: 25, Weight: 18},
+	{Label: "+50 ₿", Color: "#1d7874", Payout: 50, Weight: 16},
+	{Label: "SPIN AGAIN", Color: "#13294b", Payout: 50, SpinAgain: true, Weight: 10},
+	{Label: "+75 ₿", Color: "#2b6cb0", Payout: 75, Weight: 12},
+	{Label: "+100 ₿", Color: "#6b21a8", Payout: 100, Weight: 8},
+	{Label: "ПУСТО", Color: "#1d3557", Payout: 0, Weight: 16},
+	{Label: "+150 ₿", Color: "#1d7874", Payout: 150, Weight: 6},
+	{Label: "+25 ₿", Color: "#2b6cb0", Payout: 25, Weight: 16},
+	{Label: "+300 ₿", Color: "#b7791f", Payout: 300, Weight: 3},
+	{Label: "ПУСТО", Color: "#1d3557", Payout: 0, Weight: 16},
+	{Label: "+50 ₿", Color: "#2b6cb0", Payout: 50, Weight: 14},
+	{Label: "+100 ₿", Color: "#6b21a8", Payout: 100, Weight: 7},
+	{Label: "SPIN AGAIN", Color: "#13294b", Payout: 50, SpinAgain: true, Weight: 8},
+	{Label: "+200 ₿", Color: "#1d7874", Payout: 200, Weight: 4},
+	{Label: "ARCANA 1000₿", Color: "#d97706", Payout: 1000, Weight: 1},
+}
+
+func pickWheelSector() int {
+	total := 0
+	for _, s := range wheelSectors {
+		total += s.Weight
+	}
+	nBig, err := rand.Int(rand.Reader, big.NewInt(int64(total)))
+	if err != nil {
+		return 0
+	}
+	r := int(nBig.Int64())
+	acc := 0
+	for i, s := range wheelSectors {
+		acc += s.Weight
+		if r < acc {
+			return i
+		}
+	}
+	return 0
 }
 
 func pickSoundKey(soundKey, amountStr string) string {
@@ -402,6 +465,7 @@ func main() {
 
 	loadSounds(*soundsBase)
 	loadStickers()
+	loadAssets()
 	broker := NewBroker()
 
 	mux := http.NewServeMux()
@@ -734,6 +798,13 @@ func main() {
 		mux.Handle("/stickers/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "public, max-age=86400")
 			fs.ServeHTTP(w, r)
+		}))
+	}
+	if assetsDir != "" {
+		afs := http.StripPrefix("/assets/", http.FileServer(http.Dir(assetsDir)))
+		mux.Handle("/assets/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+			afs.ServeHTTP(w, r)
 		}))
 	}
 
@@ -1381,6 +1452,59 @@ func main() {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "status": statusOut, "winner": winnerOut})
 	})
 
+	mux.HandleFunc("/api/wheel", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"cost":     wheelSpinCost,
+			"sectors":  wheelSectors,
+			"hasModel": assetsDir != "",
+		})
+	})
+
+	mux.HandleFunc("/api/wheel/spin", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		v := getSessionViewer(r)
+		if v == nil {
+			http.Error(w, "Сначала войди через Discord!", http.StatusUnauthorized)
+			return
+		}
+		idx := pickWheelSector()
+		sec := wheelSectors[idx]
+		authMu.Lock()
+		if v.Coins < wheelSpinCost {
+			have := v.Coins
+			authMu.Unlock()
+			http.Error(w, fmt.Sprintf("Не хватает биткоинов! Нужно %d, у тебя %d", wheelSpinCost, have), http.StatusPaymentRequired)
+			return
+		}
+		v.Coins -= wheelSpinCost
+		v.Coins += sec.Payout
+		v.Modified = true
+		coinsLeft := v.Coins
+		vName := v.Name
+		authMu.Unlock()
+
+		if sec.Payout >= 300 {
+			broker.Publish(DonateEvent{
+				Type:    "chat",
+				ID:      randomHex(6),
+				Name:    "🎡 Колесо ЦМки",
+				Message: fmt.Sprintf("%s выкрутил %s!", vName, sec.Label),
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sectorIndex": idx,
+			"label":       sec.Label,
+			"payout":      sec.Payout,
+			"spinAgain":   sec.SpinAgain,
+			"coins":       coinsLeft,
+		})
+	})
+
 	addr := fmt.Sprintf(":%d", *port)
 	log.Printf("Donate server listening on http://localhost%s", addr)
 	log.Fatal(http.ListenAndServe(addr, mux))
@@ -1429,6 +1553,12 @@ const sendPageHTML = `<!DOCTYPE html>
   button[type="submit"]:active { transform: scale(0.98); }
   button[type="submit"]:disabled { opacity: 0.6; cursor: wait; }
   .status { margin-top: 12px; text-align: center; font-size: 14px; min-height: 20px; }
+  .wheel-stage { position: relative; width: 100%; height: 290px; display: flex; align-items: center; justify-content: center; overflow: hidden; margin-bottom: 12px; }
+  .wheel-tilt { transform: perspective(680px) rotateX(55deg); transform-style: preserve-3d; }
+  #wheelCanvas { width: 320px; height: 320px; display: block; filter: drop-shadow(0 18px 25px rgba(0,0,0,0.85)); }
+  .cm-center { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -62%); width: 155px; height: 185px; pointer-events: none; z-index: 3; }
+  .cm-pedestal { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -44%) perspective(420px) rotateX(58deg); width: 112px; height: 112px; border-radius: 50%; background: radial-gradient(circle, #38bdf8 0%, #1e293b 55%, #0f172a 100%); border: 4px solid #64748b; box-shadow: 0 0 22px rgba(56,189,248,0.65); z-index: 2; pointer-events: none; }
+  .wheel-gem { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); width: 0; height: 0; border-left: 12px solid transparent; border-right: 12px solid transparent; border-bottom: 24px solid #38bdf8; filter: drop-shadow(0 0 10px #38bdf8); z-index: 4; }
 </style>
 </head>
 <body>
@@ -1456,6 +1586,7 @@ const sendPageHTML = `<!DOCTYPE html>
     <button type="button" class="tab active" onclick="switchTab('donate', this)">💸 Донат</button>
     <button type="button" class="tab" onclick="switchTab('chat', this)">💬 Чат</button>
     <button type="button" class="tab" id="predTabBtn" onclick="switchTab('pred', this)">🎲 Ставки</button>
+    <button type="button" class="tab" onclick="switchTab('wheel', this)">🎡 Колесо</button>
   </div>
   <form id="form">
     <div class="row">
@@ -1520,6 +1651,16 @@ const sendPageHTML = `<!DOCTYPE html>
     </div>
     <div class="status" id="predStatus"></div>
   </div>
+  <div id="wheelFields" style="display:none;">
+    <div class="wheel-stage">
+      <div class="wheel-tilt"><canvas id="wheelCanvas" width="540" height="540"></canvas></div>
+      <div class="cm-pedestal"></div>
+      <div id="cmSlot" class="cm-center"></div>
+      <div class="wheel-gem"></div>
+    </div>
+    <button type="button" id="spinBtn" onclick="spinWheel()" style="width:100%;padding:14px;border:none;border-radius:10px;font-size:16px;font-weight:700;background:linear-gradient(135deg,#38bdf8,#2563eb);color:#fff;cursor:pointer;">❄️ Крутить за 50 ₿</button>
+    <div class="status" id="wheelStatus"></div>
+  </div>
   </div>
 </div>
 <script>
@@ -1578,14 +1719,16 @@ function switchTab(m, el) {
   mode = m;
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   el.classList.add('active');
-  document.getElementById('form').style.display = m === 'pred' ? 'none' : 'block';
+  document.getElementById('form').style.display = (m === 'pred' || m === 'wheel') ? 'none' : 'block';
   document.getElementById('predFields').style.display = m === 'pred' ? 'block' : 'none';
+  document.getElementById('wheelFields').style.display = m === 'wheel' ? 'block' : 'none';
   document.getElementById('donateFields').style.display = m === 'donate' ? 'block' : 'none';
   document.getElementById('amtCol').style.display = m === 'donate' ? 'block' : 'none';
   document.getElementById('chatFields').style.display = m === 'chat' ? 'block' : 'none';
   updateDonateBtn();
   statusEl.textContent = '';
   if (m === 'pred') loadPrediction();
+  if (m === 'wheel') initWheel();
 }
 
 let lastStreamLive = false;
@@ -1788,6 +1931,154 @@ async function placeBet(side) {
 loadPrediction();
 
 const es = new EventSource('/events');
+let wheelInited = false;
+let wheelData = {cost: 50, sectors: [], hasModel: false};
+let wheelAngle = 0;
+let wheelSpinning = false;
+let audioCtx = null;
+
+function playTick() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = 620;
+    g.gain.setValueAtTime(0.06, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.035);
+    osc.connect(g); g.connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + 0.04);
+  } catch (_) {}
+}
+
+function drawWheel(ang) {
+  const c = document.getElementById('wheelCanvas');
+  if (!c || !wheelData.sectors.length) return;
+  const ctx = c.getContext('2d');
+  const cx = c.width / 2, cy = c.height / 2, R = 258;
+  ctx.clearRect(0, 0, c.width, c.height);
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(ang);
+  ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2);
+  ctx.fillStyle = '#252a34'; ctx.fill();
+  ctx.lineWidth = 5; ctx.strokeStyle = '#0f172a'; ctx.stroke();
+
+  const n = wheelData.sectors.length;
+  const step = (Math.PI * 2) / n;
+  for (let i = 0; i < n; i++) {
+    const a0 = i * step, a1 = a0 + step;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, R - 4, a0, a1); ctx.closePath();
+    ctx.strokeStyle = '#111827'; ctx.lineWidth = 3; ctx.stroke();
+
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, R - 46, a0, a1); ctx.closePath();
+    ctx.fillStyle = wheelData.sectors[i].color;
+    ctx.fill();
+    ctx.strokeStyle = '#0b101b'; ctx.lineWidth = 2.5; ctx.stroke();
+
+    ctx.save();
+    ctx.rotate(a0 + step / 2);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(wheelData.sectors[i].label, R - 56, 0);
+    ctx.restore();
+  }
+  ctx.beginPath(); ctx.arc(0, 0, R - 46, 0, Math.PI * 2);
+  ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 3; ctx.stroke();
+  ctx.restore();
+}
+
+async function initWheel() {
+  if (!wheelInited) {
+    wheelInited = true;
+    try {
+      const r = await fetch('/api/wheel');
+      wheelData = await r.json();
+      document.getElementById('spinBtn').textContent = '❄️ Крутить за ' + (wheelData.cost || 50) + ' ₿';
+      drawWheel(wheelAngle);
+      if (wheelData.hasModel) {
+        const s = document.createElement('script');
+        s.type = 'module';
+        s.src = 'https://ajax.googleapis.com/ajax/libs/model-viewer/3.5.0/model-viewer.min.js';
+        document.head.appendChild(s);
+        const mv = document.createElement('model-viewer');
+        mv.setAttribute('src', '/assets/cm.glb');
+        mv.setAttribute('auto-rotate', '');
+        mv.setAttribute('rotation-per-second', '22deg');
+        mv.setAttribute('camera-orbit', '0deg 78deg 115%');
+        mv.setAttribute('disable-zoom', '');
+        mv.setAttribute('interaction-prompt', 'none');
+        mv.style.cssText = 'width:100%;height:100%;background:transparent;';
+        document.getElementById('cmSlot').appendChild(mv);
+      }
+    } catch (_) {}
+  } else {
+    drawWheel(wheelAngle);
+  }
+}
+
+async function spinWheel() {
+  if (wheelSpinning) return;
+  const st = document.getElementById('wheelStatus');
+  const sBtn = document.getElementById('spinBtn');
+  wheelSpinning = true;
+  sBtn.disabled = true;
+  st.textContent = '❄️ Крутим колесо ЦМки...';
+  st.style.color = '#38bdf8';
+  try {
+    const r = await fetch('/api/wheel/spin', {method: 'POST'});
+    if (!r.ok) throw new Error(await r.text());
+    const d = await r.json();
+    const n = wheelData.sectors.length;
+    const step = (Math.PI * 2) / n;
+    const targetMod = (Math.PI / 2) - (d.sectorIndex * step + step / 2);
+    const curMod = ((wheelAngle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+    let delta = ((targetMod - curMod) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+    const startAng = wheelAngle;
+    const endAng = startAng + Math.PI * 2 * 6 + delta;
+    const dur = 4500;
+    const t0 = performance.now();
+    let lastSector = Math.floor(startAng / step);
+
+    function frame(now) {
+      const t = Math.min(1, (now - t0) / dur);
+      const ease = 1 - Math.pow(1 - t, 3.4);
+      wheelAngle = startAng + (endAng - startAng) * ease;
+      const curSec = Math.floor(wheelAngle / step);
+      if (curSec !== lastSector) {
+        lastSector = curSec;
+        playTick();
+      }
+      drawWheel(wheelAngle);
+      if (t < 1) {
+        requestAnimationFrame(frame);
+      } else {
+        wheelSpinning = false;
+        sBtn.disabled = false;
+        document.getElementById('uCoins').textContent = d.coins;
+        if (d.spinAgain) {
+          st.textContent = '🔄 SPIN AGAIN! Возвращено ' + d.payout + ' ₿ — крути ещё!';
+          st.style.color = '#38bdf8';
+        } else if (d.payout > 0) {
+          st.textContent = '🎉 Выпало: ' + d.label + '!';
+          st.style.color = '#4ade80';
+        } else {
+          st.textContent = '❄️ Увы, ПУСТО! Попробуй ещё раз.';
+          st.style.color = '#94a3b8';
+        }
+      }
+    }
+    requestAnimationFrame(frame);
+  } catch (e) {
+    wheelSpinning = false;
+    sBtn.disabled = false;
+    st.textContent = '❌ ' + e.message;
+    st.style.color = '#f87171';
+  }
+}
 es.onmessage = (e) => {
   try {
     const ev = JSON.parse(e.data);
@@ -1942,6 +2233,154 @@ function next() {
 }
 
 const es = new EventSource('/events');
+let wheelInited = false;
+let wheelData = {cost: 50, sectors: [], hasModel: false};
+let wheelAngle = 0;
+let wheelSpinning = false;
+let audioCtx = null;
+
+function playTick() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = 620;
+    g.gain.setValueAtTime(0.06, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.035);
+    osc.connect(g); g.connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + 0.04);
+  } catch (_) {}
+}
+
+function drawWheel(ang) {
+  const c = document.getElementById('wheelCanvas');
+  if (!c || !wheelData.sectors.length) return;
+  const ctx = c.getContext('2d');
+  const cx = c.width / 2, cy = c.height / 2, R = 258;
+  ctx.clearRect(0, 0, c.width, c.height);
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(ang);
+  ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2);
+  ctx.fillStyle = '#252a34'; ctx.fill();
+  ctx.lineWidth = 5; ctx.strokeStyle = '#0f172a'; ctx.stroke();
+
+  const n = wheelData.sectors.length;
+  const step = (Math.PI * 2) / n;
+  for (let i = 0; i < n; i++) {
+    const a0 = i * step, a1 = a0 + step;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, R - 4, a0, a1); ctx.closePath();
+    ctx.strokeStyle = '#111827'; ctx.lineWidth = 3; ctx.stroke();
+
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, R - 46, a0, a1); ctx.closePath();
+    ctx.fillStyle = wheelData.sectors[i].color;
+    ctx.fill();
+    ctx.strokeStyle = '#0b101b'; ctx.lineWidth = 2.5; ctx.stroke();
+
+    ctx.save();
+    ctx.rotate(a0 + step / 2);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(wheelData.sectors[i].label, R - 56, 0);
+    ctx.restore();
+  }
+  ctx.beginPath(); ctx.arc(0, 0, R - 46, 0, Math.PI * 2);
+  ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 3; ctx.stroke();
+  ctx.restore();
+}
+
+async function initWheel() {
+  if (!wheelInited) {
+    wheelInited = true;
+    try {
+      const r = await fetch('/api/wheel');
+      wheelData = await r.json();
+      document.getElementById('spinBtn').textContent = '❄️ Крутить за ' + (wheelData.cost || 50) + ' ₿';
+      drawWheel(wheelAngle);
+      if (wheelData.hasModel) {
+        const s = document.createElement('script');
+        s.type = 'module';
+        s.src = 'https://ajax.googleapis.com/ajax/libs/model-viewer/3.5.0/model-viewer.min.js';
+        document.head.appendChild(s);
+        const mv = document.createElement('model-viewer');
+        mv.setAttribute('src', '/assets/cm.glb');
+        mv.setAttribute('auto-rotate', '');
+        mv.setAttribute('rotation-per-second', '22deg');
+        mv.setAttribute('camera-orbit', '0deg 78deg 115%');
+        mv.setAttribute('disable-zoom', '');
+        mv.setAttribute('interaction-prompt', 'none');
+        mv.style.cssText = 'width:100%;height:100%;background:transparent;';
+        document.getElementById('cmSlot').appendChild(mv);
+      }
+    } catch (_) {}
+  } else {
+    drawWheel(wheelAngle);
+  }
+}
+
+async function spinWheel() {
+  if (wheelSpinning) return;
+  const st = document.getElementById('wheelStatus');
+  const sBtn = document.getElementById('spinBtn');
+  wheelSpinning = true;
+  sBtn.disabled = true;
+  st.textContent = '❄️ Крутим колесо ЦМки...';
+  st.style.color = '#38bdf8';
+  try {
+    const r = await fetch('/api/wheel/spin', {method: 'POST'});
+    if (!r.ok) throw new Error(await r.text());
+    const d = await r.json();
+    const n = wheelData.sectors.length;
+    const step = (Math.PI * 2) / n;
+    const targetMod = (Math.PI / 2) - (d.sectorIndex * step + step / 2);
+    const curMod = ((wheelAngle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+    let delta = ((targetMod - curMod) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+    const startAng = wheelAngle;
+    const endAng = startAng + Math.PI * 2 * 6 + delta;
+    const dur = 4500;
+    const t0 = performance.now();
+    let lastSector = Math.floor(startAng / step);
+
+    function frame(now) {
+      const t = Math.min(1, (now - t0) / dur);
+      const ease = 1 - Math.pow(1 - t, 3.4);
+      wheelAngle = startAng + (endAng - startAng) * ease;
+      const curSec = Math.floor(wheelAngle / step);
+      if (curSec !== lastSector) {
+        lastSector = curSec;
+        playTick();
+      }
+      drawWheel(wheelAngle);
+      if (t < 1) {
+        requestAnimationFrame(frame);
+      } else {
+        wheelSpinning = false;
+        sBtn.disabled = false;
+        document.getElementById('uCoins').textContent = d.coins;
+        if (d.spinAgain) {
+          st.textContent = '🔄 SPIN AGAIN! Возвращено ' + d.payout + ' ₿ — крути ещё!';
+          st.style.color = '#38bdf8';
+        } else if (d.payout > 0) {
+          st.textContent = '🎉 Выпало: ' + d.label + '!';
+          st.style.color = '#4ade80';
+        } else {
+          st.textContent = '❄️ Увы, ПУСТО! Попробуй ещё раз.';
+          st.style.color = '#94a3b8';
+        }
+      }
+    }
+    requestAnimationFrame(frame);
+  } catch (e) {
+    wheelSpinning = false;
+    sBtn.disabled = false;
+    st.textContent = '❌ ' + e.message;
+    st.style.color = '#f87171';
+  }
+}
 es.onmessage = (e) => {
   try {
     queue.push(JSON.parse(e.data));

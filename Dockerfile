@@ -14,6 +14,7 @@ WORKDIR /app
 COPY --from=builder /donate-server /app/donate-server
 COPY sounds /app/sounds
 COPY stickers /app/stickers
+COPY assets /app/assets
 
 ENV PORT=10000
 EXPOSE 10000
