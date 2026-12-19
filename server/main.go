@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -26,6 +27,7 @@ type DonateRequest struct {
 	Amount  string `json:"amount"`
 	Message string `json:"message"`
 	Sound   string `json:"sound"`
+	Sticker string `json:"sticker"`
 	Pin     string `json:"pin"`
 }
 
@@ -45,6 +47,7 @@ type DonateEvent struct {
 	Amount      string `json:"amount"`
 	Message     string `json:"message"`
 	SoundKey    string `json:"soundKey"`
+	Sticker     string `json:"sticker,omitempty"`
 	AudioURL    string `json:"audioUrl"`
 	DurationMs  int    `json:"durationMs"`
 }
@@ -125,9 +128,12 @@ type Viewer struct {
 }
 
 var (
-	sounds   []SoundItem
-	soundMap = make(map[string]SoundItem)
-	numRe    = regexp.MustCompile(`\d+`)
+	sounds       []SoundItem
+	soundMap     = make(map[string]SoundItem)
+	stickersDir  string
+	stickerFiles []string
+	stickerSet   = make(map[string]bool)
+	numRe        = regexp.MustCompile(`\d+`)
 
 	clientLogsMu sync.Mutex
 	clientLogs   []string
@@ -193,6 +199,36 @@ func loadSounds(_ string) {
 	sort.Slice(sounds, func(i, j int) bool {
 		return sounds[i].MinAmount < sounds[j].MinAmount
 	})
+}
+
+func loadStickers() {
+	for _, cand := range []string{"stickers", filepath.Join("..", "stickers"), "/app/stickers"} {
+		if st, err := os.Stat(cand); err == nil && st.IsDir() {
+			stickersDir = cand
+			break
+		}
+	}
+	if stickersDir == "" {
+		return
+	}
+	entries, err := os.ReadDir(stickersDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		ext := strings.ToLower(filepath.Ext(name))
+		if ext != ".gif" && ext != ".png" && ext != ".jpg" && ext != ".jpeg" {
+			continue
+		}
+		stickerFiles = append(stickerFiles, name)
+		stickerSet[name] = true
+	}
+	sort.Strings(stickerFiles)
+	log.Printf("Loaded %d stickers from %s", len(stickerFiles), stickersDir)
 }
 
 func pickSoundKey(soundKey, amountStr string) string {
@@ -358,6 +394,7 @@ func main() {
 	flag.Parse()
 
 	loadSounds(*soundsBase)
+	loadStickers()
 	broker := NewBroker()
 
 	mux := http.NewServeMux()
@@ -625,6 +662,23 @@ func main() {
 			"pinRequired": pinCode != "",
 		})
 	})
+
+	mux.HandleFunc("/api/stickers", func(w http.ResponseWriter, r *http.Request) {
+		list := stickerFiles
+		if list == nil {
+			list = []string{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"stickers": list})
+	})
+
+	if stickersDir != "" {
+		fs := http.StripPrefix("/stickers/", http.FileServer(http.Dir(stickersDir)))
+		mux.Handle("/stickers/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+			fs.ServeHTTP(w, r)
+		}))
+	}
 
 	mux.HandleFunc("/poll", func(w http.ResponseWriter, r *http.Request) {
 		overlayMu.Lock()
@@ -923,6 +977,11 @@ func main() {
 			durationMs = 15000
 		}
 
+		req.Sticker = strings.TrimSpace(req.Sticker)
+		if req.Sticker != "" && !stickerSet[req.Sticker] {
+			req.Sticker = ""
+		}
+
 		ev := DonateEvent{
 			Type:        "donate",
 			ID:          id,
@@ -931,6 +990,7 @@ func main() {
 			Amount:      req.Amount,
 			Message:     req.Message,
 			SoundKey:    soundKey,
+			Sticker:     req.Sticker,
 			DurationMs:  durationMs,
 		}
 		seq := broker.Publish(ev)
@@ -972,10 +1032,14 @@ func main() {
 		}
 		req.Name = strings.TrimSpace(req.Name)
 		req.Message = strings.TrimSpace(req.Message)
+		req.Sticker = strings.TrimSpace(req.Sticker)
+		if req.Sticker != "" && !stickerSet[req.Sticker] {
+			req.Sticker = ""
+		}
 		if req.Name == "" {
 			req.Name = "Зритель"
 		}
-		if req.Message == "" {
+		if req.Message == "" && req.Sticker == "" {
 			http.Error(w, "Сообщение не может быть пустым", http.StatusBadRequest)
 			return
 		}
@@ -1005,6 +1069,7 @@ func main() {
 			Name:        req.Name,
 			DiscordName: chatDiscordName,
 			Message:     req.Message,
+			Sticker:     req.Sticker,
 		}
 		seq := broker.Publish(ev)
 		log.Printf("Chat #%d: %s: %s", seq, req.Name, req.Message)
@@ -1337,11 +1402,16 @@ const sendPageHTML = `<!DOCTYPE html>
       <select id="sound">
         <option value="none">Без звука (только озвучка)</option>
       </select>
+      <label>Стикер к донату</label>
+      <select id="stickerSelect">
+        <option value="">Без стикера</option>
+      </select>
       <label>Сообщение (озвучится голосом)</label>
       <textarea id="message" placeholder="Пиши сюда что-нибудь смешное..." maxlength="250"></textarea>
     </div>
     <div id="chatFields" style="display:none;">
       <div class="chat-log" id="chatLog"><div id="chatEmpty" style="color:#6b6b84;font-size:13px;">История чата (пока пусто — сообщения появятся здесь)...</div></div>
+      <div id="chatStickers" style="display:none;flex-wrap:wrap;gap:6px;margin-bottom:10px;background:#101018;border:1px solid #2f2f45;border-radius:10px;padding:8px;"></div>
       <label>Сообщение в чат (Enter — отправить)</label>
       <input type="text" id="chatMsg" placeholder="Напиши в чат без звука..." maxlength="200">
     </div>
@@ -1514,7 +1584,7 @@ setInterval(async () => {
 
 loadMe();
 
-function appendChat(name, msg) {
+function appendChat(name, msg, sticker) {
   const empty = document.getElementById('chatEmpty');
   if (empty) empty.remove();
   const div = document.createElement('div');
@@ -1522,10 +1592,61 @@ function appendChat(name, msg) {
   const b = document.createElement('b');
   b.textContent = name + ': ';
   div.appendChild(b);
-  div.appendChild(document.createTextNode(msg));
+  if (msg) div.appendChild(document.createTextNode(msg + (sticker ? ' ' : '')));
+  if (sticker) {
+    const img = document.createElement('img');
+    img.src = '/stickers/' + encodeURIComponent(sticker);
+    img.alt = sticker;
+    img.style.cssText = 'width:52px;height:52px;object-fit:contain;vertical-align:middle;border-radius:6px;';
+    div.appendChild(img);
+  }
   chatLog.appendChild(div);
   chatLog.scrollTop = chatLog.scrollHeight;
 }
+
+async function sendChatSticker(sticker) {
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: document.getElementById('name').value,
+        message: '',
+        sticker: sticker,
+        pin: document.getElementById('pin').value
+      })
+    });
+    if (!res.ok) throw new Error(await res.text());
+    statusEl.textContent = '';
+  } catch (err) {
+    statusEl.textContent = '❌ Ошибка: ' + err.message;
+    statusEl.style.color = '#f87171';
+  }
+}
+
+fetch('/api/stickers').then(r => r.json()).then(d => {
+  const list = d.stickers || [];
+  if (!list.length) return;
+  const bar = document.getElementById('chatStickers');
+  const sel = document.getElementById('stickerSelect');
+  bar.style.display = 'flex';
+  for (const s of list) {
+    const opt = document.createElement('option');
+    opt.value = s;
+    opt.textContent = s;
+    sel.appendChild(opt);
+    const btnImg = document.createElement('button');
+    btnImg.type = 'button';
+    btnImg.style.cssText = 'background:#181824;border:1px solid #2f2f45;border-radius:8px;padding:4px;cursor:pointer;width:48px;height:48px;display:flex;align-items:center;justify-content:center;';
+    btnImg.title = 'Отправить ' + s;
+    btnImg.onclick = () => sendChatSticker(s);
+    const im = document.createElement('img');
+    im.src = '/stickers/' + encodeURIComponent(s);
+    im.style.cssText = 'max-width:38px;max-height:38px;object-fit:contain;';
+    btnImg.appendChild(im);
+    bar.appendChild(btnImg);
+  }
+}).catch(() => {});
 
 async function loadPrediction() {
   try {
@@ -1583,7 +1704,7 @@ const es = new EventSource('/events');
 es.onmessage = (e) => {
   try {
     const ev = JSON.parse(e.data);
-    if (ev.type === 'chat') appendChat(ev.name, ev.message);
+    if (ev.type === 'chat') appendChat(ev.name, ev.message, ev.sticker);
     if (ev.type === 'prediction') { loadPrediction(); if (authEnabled) loadMe(); }
   } catch (_) {}
 };
@@ -1653,6 +1774,7 @@ form.addEventListener('submit', async (e) => {
         amount: document.getElementById('amount').value,
         message: dMsg,
         sound: soundEl.value,
+        sticker: document.getElementById('stickerSelect').value,
         pin: document.getElementById('pin').value
       })
     });

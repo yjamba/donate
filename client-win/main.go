@@ -59,6 +59,7 @@ type DonateEvent struct {
 	Amount      string `json:"amount"`
 	Message     string `json:"message"`
 	SoundKey    string `json:"soundKey"`
+	Sticker     string `json:"sticker,omitempty"`
 	AudioURL    string `json:"audioUrl"`
 	DurationMs  int    `json:"durationMs"`
 }
@@ -1307,8 +1308,46 @@ func drawStickerFrame(hdc uintptr, dstX, dstY, dstSize int32, fr StickerFrame) {
 	)
 }
 
-func startStickerAnimation(amount int64) {
-	frames := loadStickerFrames(findStickerPath(amount))
+func getRemoteStickerPath(baseURL, stickerName string) string {
+	if stickerName == "" {
+		return ""
+	}
+	safeName := filepath.Base(stickerName)
+	cacheDir := filepath.Join(exeDir(), "stickers", "cache")
+	_ = os.MkdirAll(cacheDir, 0755)
+	dst := filepath.Join(cacheDir, safeName)
+	if st, err := os.Stat(dst); err == nil && st.Size() > 0 {
+		return dst
+	}
+	client := &http.Client{Timeout: 8 * time.Second}
+	resp, err := client.Get(strings.TrimRight(baseURL, "/") + "/stickers/" + safeName)
+	if err != nil {
+		log.Printf("⚠️ Ошибка скачивания стикера %s: %v", safeName, err)
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	f, err := os.Create(dst)
+	if err != nil {
+		return ""
+	}
+	_, copyErr := io.Copy(f, resp.Body)
+	f.Close()
+	if copyErr != nil {
+		_ = os.Remove(dst)
+		return ""
+	}
+	return dst
+}
+
+func startStickerAnimation(amount int64, overridePath string) {
+	p := overridePath
+	if p == "" {
+		p = findStickerPath(amount)
+	}
+	frames := loadStickerFrames(p)
 	stickerMu.Lock()
 	curFrames = frames
 	curFrameIdx = 0
@@ -2199,7 +2238,11 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			skipMu.Unlock()
 
 			startTime := time.Now()
-			startStickerAnimation(parsedAmt)
+			stickerPath := ""
+			if ev.Sticker != "" {
+				stickerPath = getRemoteStickerPath(resolveServerURL(flagServer, false), ev.Sticker)
+			}
+			startStickerAnimation(parsedAmt, stickerPath)
 			if mainHwnd != 0 {
 				procPostMessageW.Call(mainHwnd, WM_APP_SHOW, 0, 0)
 			}
@@ -2333,12 +2376,20 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 		}
 		for _, ev := range payload.Events {
 			if ev.Type == "chat" {
-				if ev.DiscordName != "" && ev.DiscordName != ev.Name {
-					log.Printf("💬 Чат: %s (Discord: %s): %s", ev.Name, ev.DiscordName, ev.Message)
-				} else {
-					log.Printf("💬 Чат: %s: %s", ev.Name, ev.Message)
+				chatText := ev.Message
+				if ev.Sticker != "" {
+					if chatText != "" {
+						chatText += " [Стикер: " + ev.Sticker + "]"
+					} else {
+						chatText = "[Стикер: " + ev.Sticker + "]"
+					}
 				}
-				handleChatMessage(ev.Name, ev.Message)
+				if ev.DiscordName != "" && ev.DiscordName != ev.Name {
+					log.Printf("💬 Чат: %s (Discord: %s): %s", ev.Name, ev.DiscordName, chatText)
+				} else {
+					log.Printf("💬 Чат: %s: %s", ev.Name, chatText)
+				}
+				handleChatMessage(ev.Name, chatText)
 			} else if ev.Type == "prediction" {
 				if ev.Name != "" {
 					log.Printf("🎲 Ставка: %s поставил %s ₿ %s", ev.Name, ev.Amount, ev.Message)

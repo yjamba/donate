@@ -13,6 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY --from=builder /donate-server /app/donate-server
 COPY sounds /app/sounds
+COPY stickers /app/stickers
 
 ENV PORT=10000
 EXPOSE 10000
