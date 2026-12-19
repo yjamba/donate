@@ -151,9 +151,10 @@ var (
 	syncSecret       string
 	serverBootID     = randomHex(8)
 	balancesRestored bool
-	sessions         = make(map[string]string)  // sessionToken -> discordUserID
-	viewers          = make(map[string]*Viewer) // discordUserID -> Viewer
+	sessions         = make(map[string]string)    // sessionToken -> discordUserID
+	viewers          = make(map[string]*Viewer)   // discordUserID -> Viewer
 	oauthStates      = make(map[string]time.Time)
+	lastStreamerGrant = make(map[string]time.Time) // discordUserID -> last grant time
 
 	overlayMu       sync.Mutex
 	lastOverlayPoll time.Time
@@ -983,8 +984,8 @@ func main() {
 			return
 		}
 		id := strings.TrimSpace(req.ID)
-		if id == "" || req.Delta == 0 {
-			http.Error(w, "Укажи ID зрителя и ненулевое количество монет", http.StatusBadRequest)
+		if id == "" || req.Delta < 1 || req.Delta > 100 {
+			http.Error(w, "Можно закинуть от 1 до 100 биткоинов за раз", http.StatusBadRequest)
 			return
 		}
 		authMu.Lock()
@@ -994,6 +995,16 @@ func main() {
 			http.Error(w, "Зритель не найден", http.StatusNotFound)
 			return
 		}
+		if prev, exists := lastStreamerGrant[id]; exists {
+			if rem := 5*time.Hour - time.Since(prev); rem > 0 {
+				authMu.Unlock()
+				h := int(rem.Hours())
+				m := int(rem.Minutes()) % 60
+				http.Error(w, fmt.Sprintf("Этому зрителю уже выдавали ₿! Следующая выдача через %d ч %d мин", h, m), http.StatusTooManyRequests)
+				return
+			}
+		}
+		lastStreamerGrant[id] = time.Now()
 		v.Coins += req.Delta
 		if v.Coins < 0 {
 			v.Coins = 0

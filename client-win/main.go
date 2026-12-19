@@ -4007,6 +4007,7 @@ const settingsPageHTML = `<!DOCTYPE html>
     <div class="panel" id="tab-viewers">
       <h2>Баллы зрителей (Discord)</h2>
       <div class="section">
+        <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Лимит выдачи: максимум <b>100 ₿</b> одному зрителю раз в <b>5 часов</b>.</div>
         <div class="btn-row" style="margin-bottom:12px;">
           <button class="btn sec" onclick="loadViewers()">Обновить список</button>
         </div>
@@ -4377,12 +4378,18 @@ async function loadViewers() {
       ctrl.className = 'btn-row';
       const inp = document.createElement('input');
       inp.type = 'number';
+      inp.min = '1';
+      inp.max = '100';
       inp.value = '100';
       inp.style.width = '88px';
       const btnAdd = document.createElement('button');
       btnAdd.className = 'btn';
       btnAdd.textContent = 'Закинуть';
-      btnAdd.onclick = () => grantCoins(v.id, parseInt(inp.value, 10) || 0);
+      btnAdd.onclick = () => {
+        const val = parseInt(inp.value, 10) || 0;
+        if (val < 1 || val > 100) { alert('Можно закинуть от 1 до 100 ₿ за раз'); return; }
+        grantCoins(v.id, val);
+      };
       const btn100 = document.createElement('button');
       btn100.className = 'btn sec';
       btn100.textContent = '+100';
