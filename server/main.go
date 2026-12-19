@@ -163,8 +163,10 @@ type BalanceRecord struct {
 }
 
 type Bet struct {
+	Name   string `json:"name"`
 	Side   string `json:"side"` // "yes" or "no"
 	Amount int64  `json:"amount"`
+	Payout int64  `json:"payout"`
 }
 
 type Prediction struct {
@@ -1082,13 +1084,18 @@ func main() {
 		v := getSessionViewer(r)
 		authMu.Lock()
 		yesCount, noCount := 0, 0
+		betsList := make([]Bet, 0, len(prediction.Bets))
 		for _, b := range prediction.Bets {
 			if b.Side == "yes" {
 				yesCount++
 			} else if b.Side == "no" {
 				noCount++
 			}
+			betsList = append(betsList, b)
 		}
+		sort.Slice(betsList, func(i, j int) bool {
+			return betsList[i].Amount > betsList[j].Amount
+		})
 		var myBet *Bet
 		if v != nil {
 			if b, ok := prediction.Bets[v.ID]; ok {
@@ -1106,6 +1113,7 @@ func main() {
 			"noCount":  noCount,
 			"winner":   prediction.Winner,
 			"myBet":    myBet,
+			"bets":     betsList,
 		}
 		authMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -1158,6 +1166,7 @@ func main() {
 		v.Coins -= req.Amount
 		v.Modified = true
 		curBet := prediction.Bets[v.ID]
+		curBet.Name = v.Name
 		curBet.Side = req.Side
 		curBet.Amount += req.Amount
 		prediction.Bets[v.ID] = curBet
@@ -1278,6 +1287,8 @@ func main() {
 					v.Coins += b.Amount
 					v.Modified = true
 				}
+				b.Payout = b.Amount
+				prediction.Bets[uid] = b
 			}
 			if req.Winner == "cancel" {
 				prediction.Status = "cancelled"
@@ -1296,7 +1307,11 @@ func main() {
 						v.Coins += payout
 						v.Modified = true
 					}
+					b.Payout = payout
+				} else {
+					b.Payout = 0
 				}
+				prediction.Bets[uid] = b
 			}
 			prediction.Status = "resolved"
 			prediction.Winner = req.Winner
@@ -1440,12 +1455,8 @@ const sendPageHTML = `<!DOCTYPE html>
     </div>
     <div id="predBetControls" style="display:none;">
       <label>Сколько биткоинов поставить</label>
-      <input type="text" id="predAmt" inputmode="numeric" value="50" maxlength="9" oninput="this.value=this.value.replace(/[^0-9]/g,'').replace(/^0+/,'')">
-      <div class="presets">
-        <button type="button" class="preset" onclick="document.getElementById('predAmt').value='50'">50 ₿</button>
-        <button type="button" class="preset" onclick="document.getElementById('predAmt').value='150'">150 ₿</button>
-        <button type="button" class="preset" onclick="document.getElementById('predAmt').value='300'">300 ₿</button>
-      </div>
+      <input type="text" id="predAmt" inputmode="numeric" value="50" maxlength="9" oninput="this.value=this.value.replace(/[^0-9]/g,'').replace(/^0+/,''); updatePredPreview();">
+      <div id="predPreview" style="font-size:12px;color:#a8a8be;margin-bottom:12px;"></div>
       <div class="row">
         <button type="button" onclick="placeBet('yes')" style="background:#22c55e;color:#052e16;">✅ Ставка на ДА</button>
         <button type="button" onclick="placeBet('no')" style="background:#ef4444;color:#fff;">❌ Ставка на НЕТ</button>
@@ -1648,6 +1659,22 @@ fetch('/api/stickers').then(r => r.json()).then(d => {
   }
 }).catch(() => {});
 
+let curYesPool = 0;
+let curNoPool = 0;
+
+function updatePredPreview() {
+  const el = document.getElementById('predPreview');
+  const amt = parseInt((document.getElementById('predAmt').value || '').replace(/[^0-9]/g, ''), 10) || 0;
+  if (amt <= 0) {
+    el.textContent = 'Введи сумму, чтобы увидеть прогнозируемый выигрыш';
+    return;
+  }
+  const newTot = curYesPool + curNoPool + amt;
+  const winYes = Math.floor((amt * newTot) / (curYesPool + amt));
+  const winNo = Math.floor((amt * newTot) / (curNoPool + amt));
+  el.textContent = 'Прогноз выигрыша: если ДА → ~' + winYes + ' ₿ | если НЕТ → ~' + winNo + ' ₿';
+}
+
 async function loadPrediction() {
   try {
     const r = await fetch('/api/prediction');
@@ -1660,6 +1687,8 @@ async function loadPrediction() {
     if (d.status === 'resolved') badge += d.winner === 'yes' ? ' (Победа ДА)' : ' (Победа НЕТ)';
     document.getElementById('predBadge').textContent = badge;
     const yp = d.yesPool || 0, np = d.noPool || 0, tot = yp + np;
+    curYesPool = yp;
+    curNoPool = np;
     document.getElementById('predYesPool').textContent = yp;
     document.getElementById('predNoPool').textContent = np;
     document.getElementById('predYesMult').textContent = (yp > 0 && tot > 0) ? ('x' + (tot / yp).toFixed(2)) : 'x1.00';
@@ -1670,6 +1699,7 @@ async function loadPrediction() {
     const myEl = document.getElementById('predMyBet');
     myEl.textContent = d.myBet ? ('Твоя ставка: ' + d.myBet.amount + ' ₿ на ' + (d.myBet.side === 'yes' ? 'ДА ✅' : 'НЕТ ❌')) : '';
     document.getElementById('predBetControls').style.display = (d.status === 'open' && authEnabled) ? 'block' : 'none';
+    updatePredPreview();
   } catch (_) {}
 }
 

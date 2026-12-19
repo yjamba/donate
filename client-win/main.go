@@ -535,6 +535,7 @@ func saveConfig(c AppConfig) {
 
 	data, _ := json.MarshalIndent(c, "", "  ")
 	_ = os.WriteFile(filepath.Join(exeDir(), "config.json"), data, 0644)
+	log.Printf("⚙️ Конфиг сохранён: voice=%s, gsiAutoPredict=%v", c.Voice, c.GsiAutoPredict)
 }
 
 func getConfig() AppConfig {
@@ -3176,6 +3177,9 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 			return
 		}
 		log.Printf("🎮 Dota 2 GSI конфиг установлен: %s", p)
+		c := getConfig()
+		c.GsiAutoPredict = true
+		saveConfig(c)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "path": p})
 	})
@@ -3201,17 +3205,21 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 		}
 		gs := payload.Map.GameState
 		if gs != "" {
+			autoPred := getConfig().GsiAutoPredict
 			gsiMu.Lock()
 			prevState := lastGsiState
 			lastGsiState = gs
-			if prevState != gs {
-				log.Printf("🎮 Dota 2 GSI: %s (match=%s)", gs, payload.Map.MatchID)
-			}
 			if gs == "DOTA_GAMERULES_STATE_INIT" || gs == "DOTA_GAMERULES_STATE_DISCONNECT" {
 				gsiMatchStarted = false
 			}
+			if prevState != gs {
+				log.Printf("🎮 Dota 2 GSI: %s (match=%s, autoPred=%v, started=%v, win=%q, myTeam=%q)", gs, payload.Map.MatchID, autoPred, gsiMatchStarted, payload.Map.WinTeam, payload.Player.TeamName)
+			}
+			if !autoPred && (gs == "DOTA_GAMERULES_STATE_HERO_SELECTION" || gs == "DOTA_GAMERULES_STATE_STRATEGY_TIME") && prevState != gs {
+				log.Println("ℹ️ Dota 2 GSI: стадия пиков, но тумблер «Авто-ставки по Dota 2 GSI» выключен")
+			}
 			shouldStart := false
-			if getConfig().GsiAutoPredict && !gsiMatchStarted && (gs == "DOTA_GAMERULES_STATE_HERO_SELECTION" || gs == "DOTA_GAMERULES_STATE_STRATEGY_TIME" || gs == "DOTA_GAMERULES_STATE_PRE_GAME") {
+			if autoPred && !gsiMatchStarted && (gs == "DOTA_GAMERULES_STATE_HERO_SELECTION" || gs == "DOTA_GAMERULES_STATE_STRATEGY_TIME" || gs == "DOTA_GAMERULES_STATE_PRE_GAME") {
 				if payload.Map.MatchID == "" || payload.Map.MatchID != lastGsiMatch || prevState != gs {
 					gsiMatchStarted = true
 					if payload.Map.MatchID != "" {
@@ -3220,14 +3228,18 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 					shouldStart = true
 				}
 			}
-			shouldLock := getConfig().GsiAutoPredict && gs == "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" && prevState != gs
-			shouldResolve := getConfig().GsiAutoPredict && gs == "DOTA_GAMERULES_STATE_POST_GAME" && prevState != gs && payload.Map.WinTeam != "" && payload.Player.TeamName != ""
+			shouldLock := autoPred && gs == "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" && prevState != gs
+			shouldResolve := autoPred && gs == "DOTA_GAMERULES_STATE_POST_GAME" && prevState != gs && payload.Map.WinTeam != "" && payload.Player.TeamName != ""
+			if autoPred && gs == "DOTA_GAMERULES_STATE_POST_GAME" && prevState != gs && (payload.Map.WinTeam == "" || payload.Player.TeamName == "") {
+				log.Printf("⚠️ Dota 2 GSI: POST_GAME без win_team/team_name (win=%q, myTeam=%q)", payload.Map.WinTeam, payload.Player.TeamName)
+			}
 			if shouldResolve {
 				gsiMatchStarted = false
 			}
 			gsiMu.Unlock()
 
 			if shouldStart {
+				log.Println("🎲 Dota 2 GSI: отправляю запрос на открытие ставки...")
 				go func() {
 					_, code, _ := callServerAPI(http.MethodPost, "/api/prediction/start", map[string]string{"title": "Выиграет эту катку?"})
 					if code == http.StatusOK {
@@ -3235,6 +3247,7 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 					}
 				}()
 			} else if shouldLock {
+				log.Println("🔒 Dota 2 GSI: матч начался, закрываю приём ставок...")
 				go func() {
 					_, _, _ = callServerAPI(http.MethodPost, "/api/prediction/lock", map[string]any{})
 				}()
@@ -3243,6 +3256,7 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 				if strings.EqualFold(payload.Map.WinTeam, payload.Player.TeamName) {
 					winner = "yes"
 				}
+				log.Printf("🏁 Dota 2 GSI: рассчитываю ставку (win=%s, myTeam=%s -> winner=%s)...", payload.Map.WinTeam, payload.Player.TeamName, winner)
 				go func(win string) {
 					_, code, _ := callServerAPI(http.MethodPost, "/api/prediction/resolve", map[string]string{"winner": win})
 					if code == http.StatusOK {
@@ -3469,6 +3483,8 @@ func main() {
 
 	loadConfig()
 	loadStats()
+	initCfg := getConfig()
+	log.Printf("⚙️ Конфиг загружен: voice=%s, gsiAutoPredict=%v, chatEnabled=%v, goalEnabled=%v", initCfg.Voice, initCfg.GsiAutoPredict, initCfg.ChatEnabled, initCfg.GoalEnabled)
 
 	logFile, err := os.OpenFile(filepath.Join(os.TempDir(), "DonateOverlay.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err == nil {
@@ -3836,11 +3852,24 @@ const settingsPageHTML = `<!DOCTYPE html>
           <button class="btn sec" onclick="loadPred()">Обновить</button>
         </div>
         <div id="predInfo" style="margin-bottom:12px;font-size:13px;color:var(--text-muted);">Загрузка...</div>
-        <div class="btn-row">
+        <div class="btn-row" style="margin-bottom:14px;">
           <button class="btn" style="background:#22c55e;color:#052e16;" onclick="predResolve('yes')">✅ Победа (Да)</button>
           <button class="btn danger" onclick="predResolve('no')">❌ Поражение (Нет)</button>
           <button class="btn sec" onclick="predResolve('cancel')">↩️ Отмена (вернуть)</button>
         </div>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;background:var(--bg-input);border-radius:8px;overflow:hidden;">
+          <thead>
+            <tr style="text-align:left;color:var(--text-muted);border-bottom:1px solid var(--border);">
+              <th style="padding:8px 10px;">Зритель</th>
+              <th style="padding:8px 10px;">Исход</th>
+              <th style="padding:8px 10px;">Поставил</th>
+              <th style="padding:8px 10px;">Выигрыш</th>
+            </tr>
+          </thead>
+          <tbody id="predTableBody">
+            <tr><td colspan="4" style="padding:10px;color:var(--text-muted);">Пока никто не ставил...</td></tr>
+          </tbody>
+        </table>
       </div>
       <div class="section">
         <div class="row toggle-row">
@@ -4078,12 +4107,50 @@ async function testDonate(tier) {
 
 async function loadPred() {
   const el = document.getElementById('predInfo');
+  const tbody = document.getElementById('predTableBody');
   try {
     const r = await fetch('/api/pred/status');
     if (!r.ok) throw new Error(await r.text());
     const d = await r.json();
     const st = {none:'Нет активной ставки', open:'🟢 Приём открыт', locked:'🔒 Идёт матч', resolved:'🏁 Завершено', cancelled:'↩️ Отменено'};
     el.textContent = (st[d.status] || d.status) + ' | ' + (d.title || '-') + ' | ДА: ' + (d.yesPool || 0) + ' ₿ (' + (d.yesCount || 0) + ') / НЕТ: ' + (d.noPool || 0) + ' ₿ (' + (d.noCount || 0) + ')';
+    const bets = d.bets || [];
+    if (!bets.length) {
+      tbody.innerHTML = '<tr><td colspan="4" style="padding:10px;color:var(--text-muted);">Пока никто не ставил...</td></tr>';
+      return;
+    }
+    const totPool = (d.yesPool || 0) + (d.noPool || 0);
+    tbody.innerHTML = '';
+    for (const b of bets) {
+      const tr = document.createElement('tr');
+      tr.style.borderBottom = '1px solid var(--border)';
+      const td1 = document.createElement('td');
+      td1.style.padding = '8px 10px';
+      td1.textContent = b.name || 'Зритель';
+      const td2 = document.createElement('td');
+      td2.style.padding = '8px 10px';
+      td2.textContent = b.side === 'yes' ? '✅ ДА' : '❌ НЕТ';
+      const td3 = document.createElement('td');
+      td3.style.padding = '8px 10px';
+      td3.textContent = b.amount + ' ₿';
+      const td4 = document.createElement('td');
+      td4.style.padding = '8px 10px';
+      if (d.status === 'resolved') {
+        td4.textContent = b.payout > 0 ? ('🏆 ' + b.payout + ' ₿') : '0 ₿';
+        td4.style.color = b.payout > 0 ? '#4ade80' : '#949BA4';
+      } else if (d.status === 'cancelled') {
+        td4.textContent = '↩️ ' + b.amount + ' ₿';
+      } else {
+        const sidePool = b.side === 'yes' ? (d.yesPool || 0) : (d.noPool || 0);
+        const est = (sidePool > 0 && totPool > 0) ? Math.floor((b.amount * totPool) / sidePool) : b.amount;
+        td4.textContent = '⏳ ~' + est + ' ₿';
+      }
+      tr.appendChild(td1);
+      tr.appendChild(td2);
+      tr.appendChild(td3);
+      tr.appendChild(td4);
+      tbody.appendChild(tr);
+    }
   } catch (e) {
     el.textContent = 'Ошибка: ' + e.message;
   }
