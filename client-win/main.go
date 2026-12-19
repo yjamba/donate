@@ -841,6 +841,14 @@ func chatWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		chatMu.Unlock()
 
+		chatStickerMu.Lock()
+		var chatActiveFrame *StickerFrame
+		if len(chatFrames) > 0 {
+			fr := chatFrames[chatFrameIdx%len(chatFrames)]
+			chatActiveFrame = &fr
+		}
+		chatStickerMu.Unlock()
+
 		if lastMsg != nil {
 			pad := int32(14 * scale)
 			hdrH := int32(22 * scale)
@@ -854,11 +862,20 @@ func chatWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			nickUTF16 := syscall.StringToUTF16("💬 " + lastMsg.Name)
 			procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&nickUTF16[0])), uintptr(len(nickUTF16)-1), uintptr(unsafe.Pointer(&rNick)), DT_LEFT|DT_NOPREFIX)
 
-			procSelectObject.Call(hdc, chatFont)
-			procSetTextColor.Call(hdc, 0x00FFFFFF) // White message
-			rMsg := RECT{Left: pad, Top: pad + hdrH + 2, Right: w - pad, Bottom: h - pad + 4}
-			msgUTF16 := syscall.StringToUTF16(lastMsg.Message)
-			procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&msgUTF16[0])), uintptr(len(msgUTF16)-1), uintptr(unsafe.Pointer(&rMsg)), DT_LEFT|DT_WORDBREAK|DT_NOPREFIX)
+			msgLeft := pad
+			if chatActiveFrame != nil {
+				stSz := int32(52 * scale)
+				drawStickerFrame(hdc, pad, pad+hdrH+4, stSz, *chatActiveFrame)
+				msgLeft = pad + stSz + int32(10*scale)
+			}
+
+			if lastMsg.Message != "" {
+				procSelectObject.Call(hdc, chatFont)
+				procSetTextColor.Call(hdc, 0x00FFFFFF) // White message
+				rMsg := RECT{Left: msgLeft, Top: pad + hdrH + 2, Right: w - pad, Bottom: h - pad + 4}
+				msgUTF16 := syscall.StringToUTF16(lastMsg.Message)
+				procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&msgUTF16[0])), uintptr(len(msgUTF16)-1), uintptr(unsafe.Pointer(&rMsg)), DT_LEFT|DT_WORDBREAK|DT_NOPREFIX)
+			}
 			procDeleteObject.Call(nickFont)
 		}
 
@@ -877,12 +894,51 @@ func chatWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	return ret
 }
 
-func handleChatMessage(name, message string) {
+var (
+	chatStickerMu sync.Mutex
+	chatFrames    []StickerFrame
+	chatFrameIdx  int
+	chatAnimGen   uint64
+)
+
+func handleChatMessage(name, message, stickerPath string) {
+	frames := loadStickerFrames(stickerPath)
+	chatStickerMu.Lock()
+	chatFrames = frames
+	chatFrameIdx = 0
+	chatAnimGen++
+	animGen := chatAnimGen
+	chatStickerMu.Unlock()
+
+	if len(frames) > 1 {
+		go func() {
+			for {
+				chatStickerMu.Lock()
+				if chatAnimGen != animGen || len(chatFrames) <= 1 {
+					chatStickerMu.Unlock()
+					return
+				}
+				delay := chatFrames[chatFrameIdx%len(chatFrames)].Delay
+				chatFrameIdx = (chatFrameIdx + 1) % len(chatFrames)
+				chatStickerMu.Unlock()
+				if chatHwnd != 0 {
+					procInvalidateRect.Call(chatHwnd, 0, 0)
+				}
+				time.Sleep(delay)
+			}
+		}()
+	}
+
 	chatMu.Lock()
+	histMsg := message
+	if histMsg == "" && stickerPath != "" {
+		histMsg = "[Стикер]"
+	}
 	chatMessages = append(chatMessages, ChatLine{Name: name, Message: message})
 	if len(chatMessages) > 6 {
 		chatMessages = chatMessages[len(chatMessages)-6:]
 	}
+	_ = histMsg
 	chatTimerGen++
 	gen := chatTimerGen
 	chatMu.Unlock()
@@ -901,6 +957,10 @@ func handleChatMessage(name, message string) {
 			chatMu.Unlock()
 			if stillSame && chatHwnd != 0 {
 				procPostMessageW.Call(chatHwnd, WM_APP_HIDE, 0, 0)
+				chatStickerMu.Lock()
+				chatAnimGen++
+				chatFrames = nil
+				chatStickerMu.Unlock()
 			}
 		}(gen, sec)
 	}
@@ -2376,20 +2436,17 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 		}
 		for _, ev := range payload.Events {
 			if ev.Type == "chat" {
-				chatText := ev.Message
+				chatStickerPath := ""
 				if ev.Sticker != "" {
-					if chatText != "" {
-						chatText += " [Стикер: " + ev.Sticker + "]"
-					} else {
-						chatText = "[Стикер: " + ev.Sticker + "]"
-					}
+					chatStickerPath = getRemoteStickerPath(baseURL, ev.Sticker)
 				}
+				chatText := ev.Message
 				if ev.DiscordName != "" && ev.DiscordName != ev.Name {
-					log.Printf("💬 Чат: %s (Discord: %s): %s", ev.Name, ev.DiscordName, chatText)
+					log.Printf("💬 Чат: %s (Discord: %s): %s %s", ev.Name, ev.DiscordName, chatText, ev.Sticker)
 				} else {
-					log.Printf("💬 Чат: %s: %s", ev.Name, chatText)
+					log.Printf("💬 Чат: %s: %s %s", ev.Name, chatText, ev.Sticker)
 				}
-				handleChatMessage(ev.Name, chatText)
+				handleChatMessage(ev.Name, chatText, chatStickerPath)
 			} else if ev.Type == "prediction" {
 				if ev.Name != "" {
 					log.Printf("🎲 Ставка: %s поставил %s ₿ %s", ev.Name, ev.Amount, ev.Message)
@@ -3204,7 +3261,7 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 		}
 		tier := r.URL.Query().Get("tier")
 		if tier == "chat" {
-			handleChatMessage("Тест", "Проверка мини-чата поверх игры!")
+			handleChatMessage("Тест", "Проверка мини-чата поверх игры!", "")
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"ok":true}`)
 			return
