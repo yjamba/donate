@@ -258,25 +258,25 @@ type WheelSector struct {
 	Weight    int    `json:"-"`
 }
 
-const wheelSpinCost int64 = 50
+const wheelSpinCost int64 = 10
 
 var wheelSectors = []WheelSector{
 	{Label: "ПУСТО", Color: "#1d3557", Payout: 0, Weight: 18},
-	{Label: "+25 ₿", Color: "#2b6cb0", Payout: 25, Weight: 18},
-	{Label: "+50 ₿", Color: "#1d7874", Payout: 50, Weight: 16},
-	{Label: "SPIN AGAIN", Color: "#13294b", Payout: 50, SpinAgain: true, Weight: 10},
-	{Label: "+75 ₿", Color: "#2b6cb0", Payout: 75, Weight: 12},
-	{Label: "+100 ₿", Color: "#6b21a8", Payout: 100, Weight: 8},
+	{Label: "+5 ₿", Color: "#2b6cb0", Payout: 5, Weight: 18},
+	{Label: "+10 ₿", Color: "#1d7874", Payout: 10, Weight: 16},
+	{Label: "SPIN AGAIN", Color: "#13294b", Payout: 10, SpinAgain: true, Weight: 10},
+	{Label: "+15 ₿", Color: "#2b6cb0", Payout: 15, Weight: 12},
+	{Label: "+25 ₿", Color: "#6b21a8", Payout: 25, Weight: 8},
 	{Label: "ПУСТО", Color: "#1d3557", Payout: 0, Weight: 16},
-	{Label: "+150 ₿", Color: "#1d7874", Payout: 150, Weight: 6},
-	{Label: "+25 ₿", Color: "#2b6cb0", Payout: 25, Weight: 16},
-	{Label: "+300 ₿", Color: "#b7791f", Payout: 300, Weight: 3},
+	{Label: "+40 ₿", Color: "#1d7874", Payout: 40, Weight: 6},
+	{Label: "+5 ₿", Color: "#2b6cb0", Payout: 5, Weight: 16},
+	{Label: "+100 ₿", Color: "#b7791f", Payout: 100, Weight: 3},
 	{Label: "ПУСТО", Color: "#1d3557", Payout: 0, Weight: 16},
-	{Label: "+50 ₿", Color: "#2b6cb0", Payout: 50, Weight: 14},
-	{Label: "+100 ₿", Color: "#6b21a8", Payout: 100, Weight: 7},
-	{Label: "SPIN AGAIN", Color: "#13294b", Payout: 50, SpinAgain: true, Weight: 8},
-	{Label: "+200 ₿", Color: "#1d7874", Payout: 200, Weight: 4},
-	{Label: "ARCANA 1000₿", Color: "#d97706", Payout: 1000, Weight: 1},
+	{Label: "+10 ₿", Color: "#2b6cb0", Payout: 10, Weight: 14},
+	{Label: "+25 ₿", Color: "#6b21a8", Payout: 25, Weight: 7},
+	{Label: "SPIN AGAIN", Color: "#13294b", Payout: 10, SpinAgain: true, Weight: 8},
+	{Label: "+50 ₿", Color: "#1d7874", Payout: 50, Weight: 4},
+	{Label: "ARCANA 500₿", Color: "#d97706", Payout: 500, Weight: 1},
 }
 
 func pickWheelSector() int {
@@ -1487,7 +1487,7 @@ func main() {
 		vName := v.Name
 		authMu.Unlock()
 
-		if sec.Payout >= 300 {
+		if sec.Payout >= 100 {
 			broker.Publish(DonateEvent{
 				Type:    "chat",
 				ID:      randomHex(6),
@@ -1663,7 +1663,7 @@ const sendPageHTML = `<!DOCTYPE html>
       <canvas id="snowCanvas" width="420" height="290"></canvas>
       <div class="wheel-gem"></div>
     </div>
-    <button type="button" id="spinBtn" onclick="spinWheel()" style="width:100%;padding:14px;border:none;border-radius:10px;font-size:16px;font-weight:700;background:linear-gradient(135deg,#38bdf8,#2563eb);color:#fff;cursor:pointer;">❄️ Крутить за 50 ₿</button>
+    <button type="button" id="spinBtn" onclick="spinWheel()" style="width:100%;padding:14px;border:none;border-radius:10px;font-size:16px;font-weight:700;background:linear-gradient(135deg,#38bdf8,#2563eb);color:#fff;cursor:pointer;">❄️ Крутить за 10 ₿</button>
     <div class="status" id="wheelStatus"></div>
   </div>
   </div>
@@ -2018,7 +2018,7 @@ async function initWheel() {
           if (slot.querySelector('model-viewer')) return;
           const mv = document.createElement('model-viewer');
           mv.id = 'cmViewer';
-          mv.setAttribute('src', '/assets/cm.glb?v=2');
+          mv.setAttribute('src', '/assets/cm.glb?v=3');
           mv.setAttribute('animation-name', 'spinwheel_idle');
           mv.setAttribute('autoplay', '');
           mv.setAttribute('camera-orbit', '0deg 78deg 115%');
@@ -2364,7 +2364,7 @@ async function initWheel() {
           if (slot.querySelector('model-viewer')) return;
           const mv = document.createElement('model-viewer');
           mv.id = 'cmViewer';
-          mv.setAttribute('src', '/assets/cm.glb?v=2');
+          mv.setAttribute('src', '/assets/cm.glb?v=3');
           mv.setAttribute('animation-name', 'spinwheel_idle');
           mv.setAttribute('autoplay', '');
           mv.setAttribute('camera-orbit', '0deg 78deg 115%');
