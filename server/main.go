@@ -1333,11 +1333,6 @@ const sendPageHTML = `<!DOCTYPE html>
       </div>
     </div>
     <div id="donateFields">
-      <div class="presets" id="presets">
-        <button type="button" class="preset" onclick="setAmt('1000')">1000</button>
-        <button type="button" class="preset" onclick="setAmt('5000')">5000</button>
-        <button type="button" class="preset" onclick="setAmt('10000')">10000</button>
-      </div>
       <label>Музыка / звук уведомления</label>
       <select id="sound">
         <option value="none">Без звука (только озвучка)</option>
@@ -1473,14 +1468,6 @@ async function loadMe() {
       presetsConfigured = true;
       document.getElementById('amtLabel').textContent = 'Сколько монет потратить';
       if (amtEl.value === '1000') amtEl.value = '50';
-      const pBtns = document.querySelectorAll('#presets .preset');
-      const coinPresets = ['50', '150', '300'];
-      pBtns.forEach((b, idx) => {
-        if (coinPresets[idx]) {
-          b.textContent = coinPresets[idx] + ' 🪙';
-          b.setAttribute('onclick', "setAmt('" + coinPresets[idx] + "')");
-        }
-      });
     }
     if (!d.loggedIn) {
       document.getElementById('loginGate').style.display = 'block';
