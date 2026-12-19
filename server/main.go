@@ -803,7 +803,7 @@ func main() {
 	if assetsDir != "" {
 		afs := http.StripPrefix("/assets/", http.FileServer(http.Dir(assetsDir)))
 		mux.Handle("/assets/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "public, max-age=86400")
+			w.Header().Set("Cache-Control", "public, max-age=300")
 			afs.ServeHTTP(w, r)
 		}))
 	}
@@ -2018,7 +2018,7 @@ async function initWheel() {
           if (slot.querySelector('model-viewer')) return;
           const mv = document.createElement('model-viewer');
           mv.id = 'cmViewer';
-          mv.setAttribute('src', '/assets/cm.glb');
+          mv.setAttribute('src', '/assets/cm.glb?v=2');
           mv.setAttribute('animation-name', 'spinwheel_idle');
           mv.setAttribute('autoplay', '');
           mv.setAttribute('camera-orbit', '0deg 78deg 115%');
@@ -2364,7 +2364,7 @@ async function initWheel() {
           if (slot.querySelector('model-viewer')) return;
           const mv = document.createElement('model-viewer');
           mv.id = 'cmViewer';
-          mv.setAttribute('src', '/assets/cm.glb');
+          mv.setAttribute('src', '/assets/cm.glb?v=2');
           mv.setAttribute('animation-name', 'spinwheel_idle');
           mv.setAttribute('autoplay', '');
           mv.setAttribute('camera-orbit', '0deg 78deg 115%');
