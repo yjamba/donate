@@ -1732,6 +1732,7 @@ func playWavFileSkippable(path string, volumePercent int, skip chan struct{}) {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
+		log.Printf("⚠️ Ошибка чтения WAV %s: %v", path, err)
 		return
 	}
 	playMemoryWavSkippable(data, volumePercent, skip)
@@ -1766,7 +1767,11 @@ func playCustomFileSkippable(path string, volumePercent int, skip chan struct{})
 		return false
 	}
 	mciExec(fmt.Sprintf(`setaudio customalert volume to %d`, volumePercent*10))
-	mciExec(`play customalert`)
+	if playErr := mciExec(`play customalert`); playErr != 0 {
+		log.Printf("⚠️ MCI play error %d for %s", playErr, path)
+		mciExec(`close customalert`)
+		return false
+	}
 	for {
 		if isSkipped(skip) {
 			mciExec(`stop customalert`)
@@ -1823,9 +1828,12 @@ func playAlertSoundSkippable(soundKey string, volumePercent int, skip chan struc
 		"artas":        "embedded_sounds/artas.wav",
 	}
 	if embPath, ok := embeddedMap[soundKey]; ok {
-		if data, err := embeddedSounds.ReadFile(embPath); err == nil {
-			playMemoryWavSkippable(data, volumePercent, skip)
+		data, err := embeddedSounds.ReadFile(embPath)
+		if err != nil {
+			log.Printf("⚠️ Ошибка чтения встроенного звука %s: %v", embPath, err)
+			return
 		}
+		playMemoryWavSkippable(data, volumePercent, skip)
 	}
 }
 
@@ -2066,7 +2074,14 @@ func speakTextLocal(spokenText, id string, vol int, skip chan struct{}) {
 		if isSkipped(skip) {
 			break
 		}
-		playCustomFileSkippable(mp, vol, skip)
+		if !playCustomFileSkippable(mp, vol, skip) {
+			log.Printf("⚠️ Фоновая озвучка: ошибка MP3, откат на Windows Ирина")
+			if irinaWav, iErr := generateIrinaTTS(spokenText, id); iErr == nil {
+				playWavFileSkippable(irinaWav, vol, skip)
+				_ = os.Remove(irinaWav)
+			}
+			break
+		}
 	}
 	if wavPath != "" && !isSkipped(skip) {
 		playWavFileSkippable(wavPath, vol, skip)
@@ -2144,24 +2159,27 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			var mp3Files []string
 			var err error
 			if ev.ID != "startup" && !cfgNow.Muted {
+				log.Printf("🔊 Генерация озвучки (голос=%s)...", cfgNow.Voice)
 				switch cfgNow.Voice {
 				case "irina":
 					wavPath, err = generateIrinaTTS(spokenText, ev.ID)
 				case "piper":
 					wavPath, err = generatePiperTTS(spokenText, ev.ID)
 					if err != nil {
-						log.Printf("Piper unavailable (%v), falling back to Windows Ирина", err)
+						log.Printf("⚠️ Piper недоступен (%v), откат на Windows Ирина", err)
 						wavPath, err = generateIrinaTTS(spokenText, ev.ID)
 					}
 				default:
 					mp3Files, err = fetchGoogleTTSMp3s(spokenText, ev.ID)
 					if err != nil {
-						log.Printf("Google TTS unavailable (%v), falling back to Windows Ирина", err)
+						log.Printf("⚠️ Google TTS недоступен (%v), откат на Windows Ирина", err)
 						wavPath, err = generateIrinaTTS(spokenText, ev.ID)
 					}
 				}
 				if err != nil {
-					log.Printf("TTS audio error: %v", err)
+					log.Printf("❌ Ошибка генерации озвучки: %v", err)
+				} else {
+					log.Printf("🔊 Озвучка готова (mp3=%d, wav=%v)", len(mp3Files), wavPath != "")
 				}
 			}
 
@@ -2656,10 +2674,14 @@ func callServerAPI(method, apiPath string, payload any) ([]byte, int, error) {
 	client := &http.Client{Timeout: 8 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
+		log.Printf("⚠️ Ошибка API %s %s: %v", method, apiPath, err)
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 {
+		log.Printf("⚠️ API %s %s вернул %d: %s", method, apiPath, resp.StatusCode, strings.TrimSpace(string(out)))
+	}
 	return out, resp.StatusCode, nil
 }
 
