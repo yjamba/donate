@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +23,12 @@ import (
 	"sync"
 	"time"
 )
+
+//go:embed icon.png
+var serverIconPng []byte
+
+//go:embed icon.ico
+var serverIconIco []byte
 
 type DonateRequest struct {
 	Name    string `json:"name"`
@@ -488,6 +495,18 @@ func main() {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, "ok")
+	})
+
+	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/x-icon")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write(serverIconIco)
+	})
+
+	mux.HandleFunc("/icon.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write(serverIconPng)
 	})
 
 	mux.HandleFunc("/api/client-logs", func(w http.ResponseWriter, r *http.Request) {
@@ -1527,6 +1546,7 @@ const sendPageHTML = `<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Донат стримеру Райымбечному</title>
+<link rel="icon" type="image/png" href="/icon.png">
 <style>
   * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
   body { margin: 0; min-height: 100vh; background: #0e0e14; color: #f5f5f7; display: flex; align-items: center; justify-content: center; padding: 16px; }
