@@ -2103,11 +2103,37 @@ func init() {
 	}()
 }
 
+func btcWord(n int64) string {
+	if n < 0 {
+		n = -n
+	}
+	rem100 := n % 100
+	if rem100 >= 11 && rem100 <= 14 {
+		return "биткоинов"
+	}
+	switch n % 10 {
+	case 1:
+		return "биткоин"
+	case 2, 3, 4:
+		return "биткоина"
+	default:
+		return "биткоинов"
+	}
+}
+
 func workerLoop(flagServer string, queue chan DonateEvent) {
 	go func() {
 		for ev := range queue {
 			cfgNow := getConfig()
+			cleaned := strings.ReplaceAll(ev.Amount, " ", "")
+			var parsedAmt int64
+			if m := numRe.FindString(cleaned); m != "" {
+				parsedAmt, _ = strconv.ParseInt(m, 10, 64)
+			}
 			spokenText := fmt.Sprintf("%s задонатил %s. %s", ev.Name, ev.Amount, ev.Message)
+			if parsedAmt > 0 {
+				spokenText = fmt.Sprintf("%s задонатил %s %s. %s", ev.Name, ev.Amount, btcWord(parsedAmt), ev.Message)
+			}
 
 			var wavPath string
 			var mp3Files []string
@@ -2132,12 +2158,6 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 				if err != nil {
 					log.Printf("TTS audio error: %v", err)
 				}
-			}
-
-			cleaned := strings.ReplaceAll(ev.Amount, " ", "")
-			var parsedAmt int64
-			if m := numRe.FindString(cleaned); m != "" {
-				parsedAmt, _ = strconv.ParseInt(m, 10, 64)
 			}
 
 			stateMu.Lock()
@@ -2288,9 +2308,11 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 				handleChatMessage(ev.Name, ev.Message)
 			} else if ev.Type == "prediction" {
 				if ev.Name != "" {
-					log.Printf("🎲 Ставка: %s поставил %s монет %s", ev.Name, ev.Amount, ev.Message)
+					log.Printf("🎲 Ставка: %s поставил %s ₿ %s", ev.Name, ev.Amount, ev.Message)
+					amtNum, _ := strconv.ParseInt(strings.TrimSpace(ev.Amount), 10, 64)
+					betText := fmt.Sprintf("%s сделал ставку %s %s %s", ev.Name, ev.Amount, btcWord(amtNum), ev.Message)
 					select {
-					case bgSpeechQueue <- fmt.Sprintf("%s сделал ставку %s %s", ev.Name, ev.Amount, ev.Message):
+					case bgSpeechQueue <- betText:
 					default:
 					}
 				}
@@ -3916,7 +3938,7 @@ async function loadPred() {
     if (!r.ok) throw new Error(await r.text());
     const d = await r.json();
     const st = {none:'Нет активной ставки', open:'🟢 Приём открыт', locked:'🔒 Идёт матч', resolved:'🏁 Завершено', cancelled:'↩️ Отменено'};
-    el.textContent = (st[d.status] || d.status) + ' | ' + (d.title || '-') + ' | ДА: ' + (d.yesPool || 0) + ' 🪙 (' + (d.yesCount || 0) + ') / НЕТ: ' + (d.noPool || 0) + ' 🪙 (' + (d.noCount || 0) + ')';
+    el.textContent = (st[d.status] || d.status) + ' | ' + (d.title || '-') + ' | ДА: ' + (d.yesPool || 0) + ' ₿ (' + (d.yesCount || 0) + ') / НЕТ: ' + (d.noPool || 0) + ' ₿ (' + (d.noCount || 0) + ')';
   } catch (e) {
     el.textContent = 'Ошибка: ' + e.message;
   }
@@ -3970,7 +3992,7 @@ async function loadViewers() {
       const info = document.createElement('div');
       info.className = 'sound-info';
       const b = document.createElement('b');
-      b.textContent = (v.name || 'Зритель') + ' — ' + v.coins + ' 🪙';
+      b.textContent = (v.name || 'Зритель') + ' — ' + v.coins + ' ₿';
       const sm = document.createElement('small');
       sm.textContent = 'Discord ID: ' + v.id;
       info.appendChild(b);

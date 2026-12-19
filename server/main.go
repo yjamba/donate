@@ -885,7 +885,7 @@ func main() {
 			if v.Coins < cost {
 				have := v.Coins
 				authMu.Unlock()
-				http.Error(w, fmt.Sprintf("Не хватает монет! Нужно %d, у тебя %d", cost, have), http.StatusPaymentRequired)
+				http.Error(w, fmt.Sprintf("Не хватает биткоинов! Нужно %d, у тебя %d", cost, have), http.StatusPaymentRequired)
 				return
 			}
 			v.Coins -= cost
@@ -1087,7 +1087,7 @@ func main() {
 		if v.Coins < req.Amount {
 			have := v.Coins
 			authMu.Unlock()
-			http.Error(w, fmt.Sprintf("Не хватает монет! Нужно %d, у тебя %d", req.Amount, have), http.StatusPaymentRequired)
+			http.Error(w, fmt.Sprintf("Не хватает биткоинов! Нужно %d, у тебя %d", req.Amount, have), http.StatusPaymentRequired)
 			return
 		}
 		v.Coins -= req.Amount
@@ -1311,7 +1311,7 @@ const sendPageHTML = `<!DOCTYPE html>
       </div>
     </div>
     <div style="text-align:right;">
-      <div class="coins"><span id="uCoins">0</span> 🪙</div>
+      <div class="coins"><span id="uCoins">0</span> ₿</div>
       <a href="/auth/logout" style="font-size:11px;color:#a8a8be;text-decoration:none;">Выйти</a>
     </div>
   </div>
@@ -1359,8 +1359,8 @@ const sendPageHTML = `<!DOCTYPE html>
         <span id="predBadge" style="font-size:12px;color:#a8a8be;">Ожидание</span>
       </div>
       <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px;">
-        <span style="color:#4ade80;">✅ Да: <b id="predYesPool">0</b> 🪙 (<span id="predYesMult">x1.00</span>)</span>
-        <span style="color:#f87171;">❌ Нет: <b id="predNoPool">0</b> 🪙 (<span id="predNoMult">x1.00</span>)</span>
+        <span style="color:#4ade80;">✅ Да: <b id="predYesPool">0</b> ₿ (<span id="predYesMult">x1.00</span>)</span>
+        <span style="color:#f87171;">❌ Нет: <b id="predNoPool">0</b> ₿ (<span id="predNoMult">x1.00</span>)</span>
       </div>
       <div style="height:8px;background:#232334;border-radius:99px;overflow:hidden;display:flex;">
         <div id="predBarYes" style="width:50%;background:#4ade80;transition:width .25s;"></div>
@@ -1369,12 +1369,12 @@ const sendPageHTML = `<!DOCTYPE html>
       <div id="predMyBet" style="margin-top:8px;font-size:12px;color:#a8a8be;"></div>
     </div>
     <div id="predBetControls" style="display:none;">
-      <label>Сколько монет поставить</label>
+      <label>Сколько биткоинов поставить</label>
       <input type="text" id="predAmt" inputmode="numeric" value="50" maxlength="9" oninput="this.value=this.value.replace(/[^0-9]/g,'').replace(/^0+/,'')">
       <div class="presets">
-        <button type="button" class="preset" onclick="document.getElementById('predAmt').value='50'">50 🪙</button>
-        <button type="button" class="preset" onclick="document.getElementById('predAmt').value='150'">150 🪙</button>
-        <button type="button" class="preset" onclick="document.getElementById('predAmt').value='300'">300 🪙</button>
+        <button type="button" class="preset" onclick="document.getElementById('predAmt').value='50'">50 ₿</button>
+        <button type="button" class="preset" onclick="document.getElementById('predAmt').value='150'">150 ₿</button>
+        <button type="button" class="preset" onclick="document.getElementById('predAmt').value='300'">300 ₿</button>
       </div>
       <div class="row">
         <button type="button" onclick="placeBet('yes')" style="background:#22c55e;color:#052e16;">✅ Ставка на ДА</button>
@@ -1429,7 +1429,7 @@ function updateDonateBtn() {
     btn.textContent = 'Отправить в чат';
   } else if (authEnabled) {
     const c = calcCost(amtEl.value);
-    btn.textContent = c > 0 ? ('Отправить за ' + c + ' 🪙') : 'Введи количество монет';
+    btn.textContent = c > 0 ? ('Отправить за ' + c + ' ₿') : 'Введи количество биткоинов';
   } else {
     btn.textContent = 'Отправить на экран';
   }
@@ -1452,10 +1452,10 @@ function switchTab(m, el) {
 }
 
 function formatTimer(sec, live) {
-  if (!live) return '🔴 Стрим оффлайн (монеты не капают)';
+  if (!live) return '🔴 Стрим оффлайн (майнинг на паузе)';
   const m = Math.floor(sec / 60);
   const s = sec % 60;
-  return '🟢 +50 🪙 через ' + m + ':' + String(s).padStart(2, '0');
+  return '⛏️ Через ' + m + ':' + String(s).padStart(2, '0') + ' вы намайните 50 биткоинов';
 }
 
 async function loadMe() {
@@ -1466,7 +1466,7 @@ async function loadMe() {
     if (!authEnabled) return;
     if (!presetsConfigured) {
       presetsConfigured = true;
-      document.getElementById('amtLabel').textContent = 'Сколько монет потратить';
+      document.getElementById('amtLabel').textContent = 'Сколько биткоинов потратить';
       if (amtEl.value === '1000') amtEl.value = '50';
     }
     if (!d.loggedIn) {
@@ -1533,7 +1533,7 @@ async function loadPrediction() {
     document.getElementById('predBarYes').style.width = pctYes + '%';
     document.getElementById('predBarNo').style.width = (100 - pctYes) + '%';
     const myEl = document.getElementById('predMyBet');
-    myEl.textContent = d.myBet ? ('Твоя ставка: ' + d.myBet.amount + ' 🪙 на ' + (d.myBet.side === 'yes' ? 'ДА ✅' : 'НЕТ ❌')) : '';
+    myEl.textContent = d.myBet ? ('Твоя ставка: ' + d.myBet.amount + ' ₿ на ' + (d.myBet.side === 'yes' ? 'ДА ✅' : 'НЕТ ❌')) : '';
     document.getElementById('predBetControls').style.display = (d.status === 'open' && authEnabled) ? 'block' : 'none';
   } catch (_) {}
 }
