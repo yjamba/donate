@@ -1761,7 +1761,8 @@ func playCustomFileSkippable(path string, volumePercent int, skip chan struct{})
 		return true
 	}
 	mciExec(`close customalert`)
-	if mciExec(fmt.Sprintf(`open "%s" type mpegvideo alias customalert`, path)) != 0 {
+	if errCode := mciExec(fmt.Sprintf(`open "%s" type mpegvideo alias customalert`, path)); errCode != 0 {
+		log.Printf("⚠️ MCI open error %d for %s", errCode, path)
 		return false
 	}
 	mciExec(fmt.Sprintf(`setaudio customalert volume to %d`, volumePercent*10))
@@ -2082,6 +2083,8 @@ var bgSpeechQueue = make(chan string, 16)
 
 func init() {
 	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
 		for text := range bgSpeechQueue {
 			// Wait briefly if a donation alert is currently playing so we don't interrupt it
 			for i := 0; i < 40; i++ {
@@ -2123,6 +2126,8 @@ func btcWord(n int64) string {
 
 func workerLoop(flagServer string, queue chan DonateEvent) {
 	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
 		for ev := range queue {
 			cfgNow := getConfig()
 			cleaned := strings.ReplaceAll(ev.Amount, " ", "")
@@ -2182,11 +2187,21 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			}
 
 			playAlertSoundSkippable(ev.SoundKey, vol, curSkip)
+			mp3OK := true
 			for _, mp := range mp3Files {
 				if isSkipped(curSkip) {
 					break
 				}
-				playCustomFileSkippable(mp, vol, curSkip)
+				if !playCustomFileSkippable(mp, vol, curSkip) {
+					mp3OK = false
+					break
+				}
+			}
+			if !mp3OK && wavPath == "" && !isSkipped(curSkip) {
+				log.Printf("⚠️ Ошибка воспроизведения MP3, откат на Windows Ирина")
+				if irinaWav, iErr := generateIrinaTTS(spokenText, ev.ID); iErr == nil {
+					wavPath = irinaWav
+				}
 			}
 			if wavPath != "" && !isSkipped(curSkip) {
 				playWavFileSkippable(wavPath, vol, curSkip)
