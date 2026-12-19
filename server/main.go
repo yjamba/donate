@@ -1519,7 +1519,8 @@ const sendPageHTML = `<!DOCTYPE html>
 <style>
   * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
   body { margin: 0; min-height: 100vh; background: #0e0e14; color: #f5f5f7; display: flex; align-items: center; justify-content: center; padding: 16px; }
-  .card { width: 100%; max-width: 440px; background: #181824; border: 1px solid #2b2b3d; border-radius: 16px; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,0.5); }
+  .card { width: 100%; max-width: 440px; background: #181824; border: 1px solid #2b2b3d; border-radius: 16px; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,0.5); transition: max-width .2s ease; }
+  .card.wide { max-width: 680px; }
   h1 { margin: 0 0 18px; font-size: 22px; text-align: center; color: #ffd166; }
   label { display: block; font-size: 13px; color: #a8a8be; margin-bottom: 6px; }
   input[type="text"], textarea, select {
@@ -1553,15 +1554,15 @@ const sendPageHTML = `<!DOCTYPE html>
   button[type="submit"]:active { transform: scale(0.98); }
   button[type="submit"]:disabled { opacity: 0.6; cursor: wait; }
   .status { margin-top: 12px; text-align: center; font-size: 14px; min-height: 20px; }
-  .wheel-stage { position: relative; width: 100%; height: 290px; display: flex; align-items: center; justify-content: center; overflow: hidden; margin-bottom: 12px; }
-  .wheel-tilt { transform: perspective(680px) rotateX(55deg); transform-style: preserve-3d; }
-  #wheelCanvas { width: 320px; height: 320px; display: block; filter: drop-shadow(0 18px 25px rgba(0,0,0,0.85)); }
-  .cm-center { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -62%); width: 155px; height: 185px; pointer-events: none; z-index: 3; transition: transform .35s ease, filter .35s ease; }
+  .wheel-stage { position: relative; width: 100%; height: 400px; display: flex; align-items: center; justify-content: center; overflow: hidden; margin-bottom: 12px; }
+  .wheel-tilt { transform: perspective(820px) rotateX(52deg); transform-style: preserve-3d; }
+  #wheelCanvas { width: 520px; height: 520px; display: block; filter: drop-shadow(0 20px 28px rgba(0,0,0,0.85)); }
+  .cm-center { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -62%); width: 205px; height: 245px; pointer-events: none; z-index: 3; transition: transform .35s ease, filter .35s ease; }
   .cm-center.casting { animation: cmUlt 0.7s ease-in-out infinite alternate; filter: drop-shadow(0 0 18px #38bdf8) brightness(1.18); }
   @keyframes cmUlt { from { transform: translate(-50%, -64%) scale(1.03); } to { transform: translate(-50%, -72%) scale(1.07); } }
   #snowCanvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
-  .cm-pedestal { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -44%) perspective(420px) rotateX(58deg); width: 112px; height: 112px; border-radius: 50%; background: radial-gradient(circle, #38bdf8 0%, #1e293b 55%, #0f172a 100%); border: 4px solid #64748b; box-shadow: 0 0 22px rgba(56,189,248,0.65); z-index: 2; pointer-events: none; }
-  .wheel-gem { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); width: 0; height: 0; border-left: 12px solid transparent; border-right: 12px solid transparent; border-bottom: 24px solid #38bdf8; filter: drop-shadow(0 0 10px #38bdf8); z-index: 4; }
+  .cm-pedestal { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -44%) perspective(520px) rotateX(55deg); width: 148px; height: 148px; border-radius: 50%; background: radial-gradient(circle, #38bdf8 0%, #1e293b 55%, #0f172a 100%); border: 4px solid #64748b; box-shadow: 0 0 22px rgba(56,189,248,0.65); z-index: 2; pointer-events: none; }
+  .wheel-gem { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); width: 0; height: 0; border-left: 14px solid transparent; border-right: 14px solid transparent; border-bottom: 28px solid #38bdf8; filter: drop-shadow(0 0 10px #38bdf8); z-index: 4; }
 </style>
 </head>
 <body>
@@ -1723,6 +1724,7 @@ function switchTab(m, el) {
   mode = m;
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   el.classList.add('active');
+  document.querySelector('.card').classList.toggle('wide', m === 'wheel');
   document.getElementById('form').style.display = (m === 'pred' || m === 'wheel') ? 'none' : 'block';
   document.getElementById('predFields').style.display = m === 'pred' ? 'block' : 'none';
   document.getElementById('wheelFields').style.display = m === 'wheel' ? 'block' : 'none';
@@ -1984,7 +1986,7 @@ function drawWheel(ang) {
     ctx.save();
     ctx.rotate(a0 + step / 2);
     ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 13px sans-serif';
+    ctx.font = 'bold 15px sans-serif';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     ctx.fillText(wheelData.sectors[i].label, R - 56, 0);
@@ -2311,7 +2313,7 @@ function drawWheel(ang) {
     ctx.save();
     ctx.rotate(a0 + step / 2);
     ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 13px sans-serif';
+    ctx.font = 'bold 15px sans-serif';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     ctx.fillText(wheelData.sectors[i].label, R - 56, 0);
