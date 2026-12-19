@@ -1268,7 +1268,7 @@ const sendPageHTML = `<!DOCTYPE html>
   }
   input[type="text"]:focus, textarea:focus, select:focus { border-color: #ffd166; }
   textarea { resize: vertical; min-height: 96px; }
-  .row { display: flex; gap: 10px; }
+  .row { display: flex; gap: 10px; align-items: flex-end; }
   .row > div { flex: 1; }
   .presets { display: flex; gap: 8px; margin-bottom: 14px; }
   .preset { flex: 1; padding: 8px; background: #232334; border: 1px solid #35354f; border-radius: 8px; color: #ffd166; font-size: 13px; font-weight: 600; cursor: pointer; }
@@ -1451,12 +1451,22 @@ function switchTab(m, el) {
   if (m === 'pred') loadPrediction();
 }
 
+let lastStreamLive = false;
+let nextRewardSec = 300;
+
 function formatTimer(sec, live) {
   if (!live) return '🔴 Стрим оффлайн (майнинг на паузе)';
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return '⛏️ Через ' + m + ':' + String(s).padStart(2, '0') + ' вы намайните 50 биткоинов';
+  const sTot = Math.max(0, sec);
+  const m = Math.floor(sTot / 60);
+  const s = sTot % 60;
+  return '🟢 Через ' + m + ':' + String(s).padStart(2, '0') + ' вы намайните 50 ₿';
 }
+
+setInterval(() => {
+  if (!authEnabled || !lastStreamLive || nextRewardSec <= 0) return;
+  nextRewardSec--;
+  document.getElementById('uTimer').textContent = formatTimer(nextRewardSec, true);
+}, 1000);
 
 async function loadMe() {
   try {
@@ -1466,7 +1476,7 @@ async function loadMe() {
     if (!authEnabled) return;
     if (!presetsConfigured) {
       presetsConfigured = true;
-      document.getElementById('amtLabel').textContent = 'Сколько биткоинов потратить';
+      document.getElementById('amtLabel').textContent = 'Сколько ₿ потратить';
       if (amtEl.value === '1000') amtEl.value = '50';
     }
     if (!d.loggedIn) {
@@ -1482,7 +1492,9 @@ async function loadMe() {
     if (!nameTouched) document.getElementById('name').value = d.user.name;
     document.getElementById('uCoins').textContent = d.user.coins;
     if (d.user.avatarUrl) document.getElementById('uAvatar').src = d.user.avatarUrl;
-    document.getElementById('uTimer').textContent = formatTimer(d.user.nextRewardInSec, d.streamLive);
+    lastStreamLive = !!d.streamLive;
+    nextRewardSec = d.user.nextRewardInSec || 0;
+    document.getElementById('uTimer').textContent = formatTimer(nextRewardSec, lastStreamLive);
     updateDonateBtn();
   } catch (_) {}
 }
@@ -1494,7 +1506,9 @@ setInterval(async () => {
     if (!r.ok) return;
     const d = await r.json();
     document.getElementById('uCoins').textContent = d.coins;
-    document.getElementById('uTimer').textContent = formatTimer(d.nextRewardInSec, d.streamLive);
+    lastStreamLive = !!d.streamLive;
+    nextRewardSec = d.nextRewardInSec || 0;
+    document.getElementById('uTimer').textContent = formatTimer(nextRewardSec, lastStreamLive);
   } catch (_) {}
 }, 30000);
 
