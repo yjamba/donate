@@ -359,9 +359,10 @@ var (
 	singleMutexH  uintptr
 	skipMu        sync.Mutex
 	skipCh        chan struct{}
-	gsiMu         sync.Mutex
-	lastGsiMatch  string
-	lastGsiState  string
+	gsiMu           sync.Mutex
+	lastGsiMatch    string
+	lastGsiState    string
+	gsiMatchStarted bool
 )
 
 type uiLogWriter struct{}
@@ -2952,29 +2953,46 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		if getConfig().GsiAutoPredict && payload.Map.GameState != "" {
+		gs := payload.Map.GameState
+		if gs != "" {
 			gsiMu.Lock()
 			prevState := lastGsiState
-			prevMatch := lastGsiMatch
-			lastGsiState = payload.Map.GameState
-			if payload.Map.MatchID != "" {
-				lastGsiMatch = payload.Map.MatchID
+			lastGsiState = gs
+			if prevState != gs {
+				log.Printf("🎮 Dota 2 GSI: %s (match=%s)", gs, payload.Map.MatchID)
+			}
+			if gs == "DOTA_GAMERULES_STATE_INIT" || gs == "DOTA_GAMERULES_STATE_DISCONNECT" {
+				gsiMatchStarted = false
+			}
+			shouldStart := false
+			if getConfig().GsiAutoPredict && !gsiMatchStarted && (gs == "DOTA_GAMERULES_STATE_HERO_SELECTION" || gs == "DOTA_GAMERULES_STATE_STRATEGY_TIME" || gs == "DOTA_GAMERULES_STATE_PRE_GAME") {
+				if payload.Map.MatchID == "" || payload.Map.MatchID != lastGsiMatch || prevState != gs {
+					gsiMatchStarted = true
+					if payload.Map.MatchID != "" {
+						lastGsiMatch = payload.Map.MatchID
+					}
+					shouldStart = true
+				}
+			}
+			shouldLock := getConfig().GsiAutoPredict && gs == "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" && prevState != gs
+			shouldResolve := getConfig().GsiAutoPredict && gs == "DOTA_GAMERULES_STATE_POST_GAME" && prevState != gs && payload.Map.WinTeam != "" && payload.Player.TeamName != ""
+			if shouldResolve {
+				gsiMatchStarted = false
 			}
 			gsiMu.Unlock()
 
-			gs := payload.Map.GameState
-			if (gs == "DOTA_GAMERULES_STATE_HERO_SELECTION" || gs == "DOTA_GAMERULES_STATE_STRATEGY_TIME") && payload.Map.MatchID != "" && payload.Map.MatchID != prevMatch {
+			if shouldStart {
 				go func() {
 					_, code, _ := callServerAPI(http.MethodPost, "/api/prediction/start", map[string]string{"title": "Выиграет эту катку?"})
 					if code == http.StatusOK {
 						log.Println("🎲 Dota 2 GSI: автоматически открыта ставка на матч!")
 					}
 				}()
-			} else if gs == "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" && prevState != gs {
+			} else if shouldLock {
 				go func() {
 					_, _, _ = callServerAPI(http.MethodPost, "/api/prediction/lock", map[string]any{})
 				}()
-			} else if gs == "DOTA_GAMERULES_STATE_POST_GAME" && prevState != gs && payload.Map.WinTeam != "" && payload.Player.TeamName != "" {
+			} else if shouldResolve {
 				winner := "no"
 				if strings.EqualFold(payload.Map.WinTeam, payload.Player.TeamName) {
 					winner = "yes"
@@ -3624,7 +3642,7 @@ const settingsPageHTML = `<!DOCTYPE html>
       <h2>Звуки и GIF-стикеры</h2>
       <div class="section">
         <div class="sound-card">
-          <div class="sound-info"><b>Звук от 1000</b><small id="lbl-1000">Стандартный (Worms)</small></div>
+          <div class="sound-info"><b>Звук 1</b><small id="lbl-1000">Стандартный (Worms)</small></div>
           <div class="btn-row">
             <input type="file" id="file-1000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('1000', this)">
             <button class="btn sec" onclick="document.getElementById('file-1000').click()">Выбрать файл</button>
@@ -3632,7 +3650,7 @@ const settingsPageHTML = `<!DOCTYPE html>
           </div>
         </div>
         <div class="sound-card">
-          <div class="sound-info"><b>Звук от 5000</b><small id="lbl-5000">Стандартный (Worms)</small></div>
+          <div class="sound-info"><b>Звук 2</b><small id="lbl-5000">Стандартный (Worms)</small></div>
           <div class="btn-row">
             <input type="file" id="file-5000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('5000', this)">
             <button class="btn sec" onclick="document.getElementById('file-5000').click()">Выбрать файл</button>
@@ -3640,7 +3658,7 @@ const settingsPageHTML = `<!DOCTYPE html>
           </div>
         </div>
         <div class="sound-card" style="margin-bottom:0;">
-          <div class="sound-info"><b>Звук от 10000</b><small id="lbl-10000">Стандартный (Артас)</small></div>
+          <div class="sound-info"><b>Звук 3</b><small id="lbl-10000">Стандартный (Артас)</small></div>
           <div class="btn-row">
             <input type="file" id="file-10000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('10000', this)">
             <button class="btn sec" onclick="document.getElementById('file-10000').click()">Выбрать файл</button>
@@ -3651,7 +3669,7 @@ const settingsPageHTML = `<!DOCTYPE html>
 
       <div class="section">
         <div class="sound-card">
-          <div class="sound-info"><b>Картинка / GIF от 1000</b><small id="stlbl-1000">Нет (только текст)</small></div>
+          <div class="sound-info"><b>Картинка / GIF (донат до 4999)</b><small id="stlbl-1000">Нет (только текст)</small></div>
           <div class="btn-row">
             <input type="file" id="stfile-1000" accept=".gif,.png,.jpg,.jpeg" style="display:none" onchange="uploadSticker('1000', this)">
             <button class="btn sec" onclick="document.getElementById('stfile-1000').click()">Выбрать GIF/PNG</button>
@@ -3659,7 +3677,7 @@ const settingsPageHTML = `<!DOCTYPE html>
           </div>
         </div>
         <div class="sound-card">
-          <div class="sound-info"><b>Картинка / GIF от 5000</b><small id="stlbl-5000">Нет (только текст)</small></div>
+          <div class="sound-info"><b>Картинка / GIF (донат 5000–9999)</b><small id="stlbl-5000">Нет (только текст)</small></div>
           <div class="btn-row">
             <input type="file" id="stfile-5000" accept=".gif,.png,.jpg,.jpeg" style="display:none" onchange="uploadSticker('5000', this)">
             <button class="btn sec" onclick="document.getElementById('stfile-5000').click()">Выбрать GIF/PNG</button>
@@ -3667,7 +3685,7 @@ const settingsPageHTML = `<!DOCTYPE html>
           </div>
         </div>
         <div class="sound-card" style="margin-bottom:0;">
-          <div class="sound-info"><b>Картинка / GIF от 10000</b><small id="stlbl-10000">Нет (только текст)</small></div>
+          <div class="sound-info"><b>Картинка / GIF (донат 10000+)</b><small id="stlbl-10000">Нет (только текст)</small></div>
           <div class="btn-row">
             <input type="file" id="stfile-10000" accept=".gif,.png,.jpg,.jpeg" style="display:none" onchange="uploadSticker('10000', this)">
             <button class="btn sec" onclick="document.getElementById('stfile-10000').click()">Выбрать GIF/PNG</button>
