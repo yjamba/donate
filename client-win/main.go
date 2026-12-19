@@ -83,6 +83,7 @@ type AppConfig struct {
 	GoalPosition       string `json:"goalPosition"`
 	BannerTheme        string `json:"bannerTheme"` // tiered, gold, neon
 	SyncSecret         string `json:"syncSecret"`
+	GsiAutoPredict     bool   `json:"gsiAutoPredict"`
 }
 
 const (
@@ -358,6 +359,9 @@ var (
 	singleMutexH  uintptr
 	skipMu        sync.Mutex
 	skipCh        chan struct{}
+	gsiMu         sync.Mutex
+	lastGsiMatch  string
+	lastGsiState  string
 )
 
 type uiLogWriter struct{}
@@ -2511,6 +2515,106 @@ func autoUpdateLoop() {
 	}
 }
 
+func callServerAPI(method, apiPath string, payload any) ([]byte, int, error) {
+	baseURL := resolveServerURL("", false)
+	secret := strings.TrimSpace(getConfig().SyncSecret)
+	if secret == "" {
+		secret = strings.TrimSpace(DefaultSyncSecret)
+	}
+	var bodyReader io.Reader
+	if payload != nil {
+		raw, _ := json.Marshal(payload)
+		bodyReader = strings.NewReader(string(raw))
+	}
+	req, err := http.NewRequest(method, baseURL+apiPath, bodyReader)
+	if err != nil {
+		return nil, 0, err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if secret != "" {
+		req.Header.Set("X-Sync-Secret", secret)
+	}
+	client := &http.Client{Timeout: 8 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	return out, resp.StatusCode, nil
+}
+
+func installDota2GSI() (string, error) {
+	var roots []string
+	cmd := exec.Command("reg", "query", `HKCU\Software\Valve\Steam`, "/v", "SteamPath")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if out, err := cmd.CombinedOutput(); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.Contains(line, "SteamPath") {
+				parts := strings.SplitN(line, "REG_SZ", 2)
+				if len(parts) == 2 {
+					p := strings.TrimSpace(parts[1])
+					p = strings.ReplaceAll(p, "/", `\`)
+					if p != "" {
+						roots = append(roots, p)
+						if vdf, vErr := os.ReadFile(filepath.Join(p, "steamapps", "libraryfolders.vdf")); vErr == nil {
+							for _, vline := range strings.Split(string(vdf), "\n") {
+								if strings.Contains(vline, `"path"`) {
+									fields := strings.Split(vline, `"`)
+									if len(fields) >= 4 {
+										lp := strings.ReplaceAll(fields[3], `\\`, `\`)
+										if lp != "" {
+											roots = append(roots, lp)
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	roots = append(roots, `C:\Program Files (x86)\Steam`, `C:\Steam`, `D:\Steam`, `D:\SteamLibrary`, `E:\SteamLibrary`)
+
+	var cfgDir string
+	for _, r := range roots {
+		cand := filepath.Join(r, "steamapps", "common", "dota 2 beta", "game", "dota", "cfg")
+		if st, err := os.Stat(cand); err == nil && st.IsDir() {
+			cfgDir = filepath.Join(cand, "gamestate_integration")
+			break
+		}
+	}
+	if cfgDir == "" {
+		return "", fmt.Errorf("папка Dota 2 не найдена (проверь, что Dota 2 установлена через Steam)")
+	}
+	if err := os.MkdirAll(cfgDir, 0755); err != nil {
+		return "", err
+	}
+	cfgPath := filepath.Join(cfgDir, "gamestate_integration_donate.cfg")
+	cfgText := `"DonateOverlay GSI"
+{
+    "uri"           "http://127.0.0.1:17321/api/gsi"
+    "timeout"       "5.0"
+    "buffer"        "0.1"
+    "throttle"      "0.5"
+    "heartbeat"     "10.0"
+    "data"
+    {
+        "provider"  "1"
+        "map"       "1"
+        "player"    "1"
+    }
+}
+`
+	if err := os.WriteFile(cfgPath, []byte(cfgText), 0644); err != nil {
+		return "", err
+	}
+	return cfgPath, nil
+}
+
 func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 	ln, err := net.Listen("tcp", "127.0.0.1:17321")
 	if err != nil {
@@ -2736,6 +2840,154 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(respBody)
+	})
+
+	mux.HandleFunc("/api/pred/status", func(w http.ResponseWriter, r *http.Request) {
+		out, code, err := callServerAPI(http.MethodGet, "/api/prediction", nil)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		if code != http.StatusOK {
+			http.Error(w, strings.TrimSpace(string(out)), code)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(out)
+	})
+
+	mux.HandleFunc("/api/pred/start", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Title string `json:"title"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		out, code, err := callServerAPI(http.MethodPost, "/api/prediction/start", req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		if code != http.StatusOK {
+			http.Error(w, strings.TrimSpace(string(out)), code)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(out)
+	})
+
+	mux.HandleFunc("/api/pred/lock", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		out, code, err := callServerAPI(http.MethodPost, "/api/prediction/lock", map[string]any{})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		if code != http.StatusOK {
+			http.Error(w, strings.TrimSpace(string(out)), code)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(out)
+	})
+
+	mux.HandleFunc("/api/pred/resolve", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Winner string `json:"winner"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		out, code, err := callServerAPI(http.MethodPost, "/api/prediction/resolve", req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		if code != http.StatusOK {
+			http.Error(w, strings.TrimSpace(string(out)), code)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(out)
+	})
+
+	mux.HandleFunc("/api/gsi/install", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		p, err := installDota2GSI()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		log.Printf("🎮 Dota 2 GSI конфиг установлен: %s", p)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "path": p})
+	})
+
+	mux.HandleFunc("/api/gsi", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var payload struct {
+			Map struct {
+				MatchID   string `json:"matchid"`
+				GameState string `json:"game_state"`
+				WinTeam   string `json:"win_team"`
+			} `json:"map"`
+			Player struct {
+				TeamName string `json:"team_name"`
+			} `json:"player"`
+		}
+		if json.NewDecoder(r.Body).Decode(&payload) != nil {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if getConfig().GsiAutoPredict && payload.Map.GameState != "" {
+			gsiMu.Lock()
+			prevState := lastGsiState
+			prevMatch := lastGsiMatch
+			lastGsiState = payload.Map.GameState
+			if payload.Map.MatchID != "" {
+				lastGsiMatch = payload.Map.MatchID
+			}
+			gsiMu.Unlock()
+
+			gs := payload.Map.GameState
+			if (gs == "DOTA_GAMERULES_STATE_HERO_SELECTION" || gs == "DOTA_GAMERULES_STATE_STRATEGY_TIME") && payload.Map.MatchID != "" && payload.Map.MatchID != prevMatch {
+				go func() {
+					_, code, _ := callServerAPI(http.MethodPost, "/api/prediction/start", map[string]string{"title": "Выиграет эту катку?"})
+					if code == http.StatusOK {
+						log.Println("🎲 Dota 2 GSI: автоматически открыта ставка на матч!")
+					}
+				}()
+			} else if gs == "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" && prevState != gs {
+				go func() {
+					_, _, _ = callServerAPI(http.MethodPost, "/api/prediction/lock", map[string]any{})
+				}()
+			} else if gs == "DOTA_GAMERULES_STATE_POST_GAME" && prevState != gs && payload.Map.WinTeam != "" && payload.Player.TeamName != "" {
+				winner := "no"
+				if strings.EqualFold(payload.Map.WinTeam, payload.Player.TeamName) {
+					winner = "yes"
+				}
+				go func(win string) {
+					_, code, _ := callServerAPI(http.MethodPost, "/api/prediction/resolve", map[string]string{"winner": win})
+					if code == http.StatusOK {
+						log.Printf("🎲 Dota 2 GSI: матч завершён (победа=%s), ставка рассчитана!", win)
+					}
+				}(winner)
+			}
+		}
+		w.WriteHeader(http.StatusOK)
 	})
 
 	mux.HandleFunc("/api/test", func(w http.ResponseWriter, r *http.Request) {
@@ -3173,6 +3425,7 @@ const settingsPageHTML = `<!DOCTYPE html>
       <button class="tab active" onclick="showTab('ui', this)">🎨 Баннер и звук</button>
       <button class="tab" onclick="showTab('goal', this)">🎯 Цель и Топ</button>
       <button class="tab" onclick="showTab('viewers', this); loadViewers();">🪙 Баллы</button>
+      <button class="tab" onclick="showTab('pred', this); loadPred();">🎲 Ставки</button>
       <button class="tab" onclick="showTab('chat', this)">💬 Мини-чат</button>
       <button class="tab" onclick="showTab('sounds', this)">🔊 Звуки и GIF</button>
       <button class="tab" onclick="showTab('logs', this)">📜 Логи</button>
@@ -3303,6 +3556,37 @@ const settingsPageHTML = `<!DOCTYPE html>
           <button class="btn sec" onclick="loadViewers()">Обновить список</button>
         </div>
         <div id="viewersList" style="color:var(--text-muted);font-size:13px;">Загрузка...</div>
+      </div>
+    </div>
+
+    <div class="panel" id="tab-pred">
+      <h2>Ставки за монеты (Predictions)</h2>
+      <div class="section">
+        <div class="row">
+          <label>Вопрос для зрителей</label>
+          <input type="text" id="predTitleInput" value="Выиграет эту катку?" maxlength="80">
+        </div>
+        <div class="btn-row" style="margin-bottom:12px;">
+          <button class="btn" onclick="predStart()">Открыть ставку</button>
+          <button class="btn sec" onclick="predLock()">Закрыть приём</button>
+          <button class="btn sec" onclick="loadPred()">Обновить</button>
+        </div>
+        <div id="predInfo" style="margin-bottom:12px;font-size:13px;color:var(--text-muted);">Загрузка...</div>
+        <div class="btn-row">
+          <button class="btn" style="background:#22c55e;color:#052e16;" onclick="predResolve('yes')">✅ Победа (Да)</button>
+          <button class="btn danger" onclick="predResolve('no')">❌ Поражение (Нет)</button>
+          <button class="btn sec" onclick="predResolve('cancel')">↩️ Отмена (вернуть)</button>
+        </div>
+      </div>
+      <div class="section">
+        <div class="row toggle-row">
+          <div><div class="toggle-title">Авто-ставки по Dota 2 GSI</div><div class="toggle-sub">Само открывает ставку на пике и закрывает после падения трона</div></div>
+          <label class="switch"><input type="checkbox" id="gsiAuto" onchange="saveCfg()"><span class="slider"></span></label>
+        </div>
+        <div class="btn-row" style="margin-top:12px;">
+          <button class="btn sec" onclick="installGSI()">🎮 Подключить Dota 2 GSI (1 клик)</button>
+        </div>
+        <div id="gsiStatus" style="margin-top:8px;font-size:12px;color:var(--text-muted);"></div>
       </div>
     </div>
 
@@ -3468,6 +3752,7 @@ async function refresh() {
       document.getElementById('goalTarget').value = d.config.goalTarget || 50000;
       document.getElementById('goalPos').value = d.config.goalPosition || 'left-top';
       document.getElementById('syncSecret').value = d.config.syncSecret || '';
+      document.getElementById('gsiAuto').checked = !!d.config.gsiAutoPredict;
       cfgLoaded = true;
     }
     document.getElementById('goalCurVal').textContent = (d.goalCurrent || 0) + ' / ' + (d.config ? (d.config.goalTarget || 50000) : 50000);
@@ -3511,7 +3796,8 @@ async function saveCfg() {
       goalTitle: document.getElementById('goalTitle').value,
       goalTarget: parseInt(document.getElementById('goalTarget').value) || 50000,
       goalPosition: document.getElementById('goalPos').value,
-      syncSecret: document.getElementById('syncSecret').value.trim()
+      syncSecret: document.getElementById('syncSecret').value.trim(),
+      gsiAutoPredict: document.getElementById('gsiAuto').checked
     })
   });
   document.getElementById('skipBtn').textContent = '⏭️ Скип (' + document.getElementById('skipKey').value + ')';
@@ -3524,6 +3810,50 @@ async function resetGoal() {
 
 async function testDonate(tier) {
   await fetch('/api/test?tier=' + tier, {method: 'POST'});
+}
+
+async function loadPred() {
+  const el = document.getElementById('predInfo');
+  try {
+    const r = await fetch('/api/pred/status');
+    if (!r.ok) throw new Error(await r.text());
+    const d = await r.json();
+    const st = {none:'Нет активной ставки', open:'🟢 Приём открыт', locked:'🔒 Идёт матч', resolved:'🏁 Завершено', cancelled:'↩️ Отменено'};
+    el.textContent = (st[d.status] || d.status) + ' | ' + (d.title || '-') + ' | ДА: ' + (d.yesPool || 0) + ' 🪙 (' + (d.yesCount || 0) + ') / НЕТ: ' + (d.noPool || 0) + ' 🪙 (' + (d.noCount || 0) + ')';
+  } catch (e) {
+    el.textContent = 'Ошибка: ' + e.message;
+  }
+}
+
+async function predStart() {
+  const title = document.getElementById('predTitleInput').value.trim() || 'Выиграет эту катку?';
+  const r = await fetch('/api/pred/start', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({title})});
+  if (!r.ok) alert(await r.text());
+  loadPred();
+}
+
+async function predLock() {
+  const r = await fetch('/api/pred/lock', {method:'POST'});
+  if (!r.ok) alert(await r.text());
+  loadPred();
+}
+
+async function predResolve(winner) {
+  const r = await fetch('/api/pred/resolve', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({winner})});
+  if (!r.ok) alert(await r.text());
+  loadPred();
+}
+
+async function installGSI() {
+  const st = document.getElementById('gsiStatus');
+  st.textContent = 'Ищу папку Dota 2...';
+  const r = await fetch('/api/gsi/install', {method:'POST'});
+  if (!r.ok) {
+    st.textContent = '❌ ' + await r.text();
+    return;
+  }
+  const d = await r.json();
+  st.textContent = '✅ Установлено: ' + d.path + ' (перезапусти Dota 2, если она сейчас открыта)';
 }
 
 async function loadViewers() {

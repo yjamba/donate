@@ -156,6 +156,27 @@ type BalanceRecord struct {
 	Coins     int64  `json:"coins"`
 }
 
+type Bet struct {
+	Side   string `json:"side"` // "yes" or "no"
+	Amount int64  `json:"amount"`
+}
+
+type Prediction struct {
+	ID        string         `json:"id"`
+	Title     string         `json:"title"`
+	Status    string         `json:"status"` // "none", "open", "locked", "resolved", "cancelled"
+	YesPool   int64          `json:"yesPool"`
+	NoPool    int64          `json:"noPool"`
+	Winner    string         `json:"winner"`
+	Bets      map[string]Bet `json:"-"`
+	CreatedAt time.Time      `json:"createdAt"`
+}
+
+var prediction = Prediction{
+	Status: "none",
+	Bets:   make(map[string]Bet),
+}
+
 func loadSounds(_ string) {
 	presets := []SoundItem{
 		{Key: "worms_start", Label: "Worms — Dobry początek", MinAmount: 1000},
@@ -992,6 +1013,228 @@ func main() {
 		fmt.Fprintf(w, `{"ok":true,"id":%q}`, id)
 	})
 
+	mux.HandleFunc("/api/prediction", func(w http.ResponseWriter, r *http.Request) {
+		v := getSessionViewer(r)
+		authMu.Lock()
+		yesCount, noCount := 0, 0
+		for _, b := range prediction.Bets {
+			if b.Side == "yes" {
+				yesCount++
+			} else if b.Side == "no" {
+				noCount++
+			}
+		}
+		var myBet *Bet
+		if v != nil {
+			if b, ok := prediction.Bets[v.ID]; ok {
+				cp := b
+				myBet = &cp
+			}
+		}
+		resp := map[string]any{
+			"id":       prediction.ID,
+			"title":    prediction.Title,
+			"status":   prediction.Status,
+			"yesPool":  prediction.YesPool,
+			"noPool":   prediction.NoPool,
+			"yesCount": yesCount,
+			"noCount":  noCount,
+			"winner":   prediction.Winner,
+			"myBet":    myBet,
+		}
+		authMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	})
+
+	mux.HandleFunc("/api/prediction/bet", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		v := getSessionViewer(r)
+		if v == nil {
+			http.Error(w, "Сначала войди через Discord!", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			Side   string `json:"side"`
+			Amount int64  `json:"amount"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid JSON", http.StatusBadRequest)
+			return
+		}
+		if req.Side != "yes" && req.Side != "no" {
+			http.Error(w, "Выбери Да или Нет", http.StatusBadRequest)
+			return
+		}
+		if req.Amount < 1 {
+			http.Error(w, "Ставка должна быть от 1 монеты", http.StatusBadRequest)
+			return
+		}
+		authMu.Lock()
+		if prediction.Status != "open" {
+			authMu.Unlock()
+			http.Error(w, "Приём ставок сейчас закрыт", http.StatusBadRequest)
+			return
+		}
+		if prev, ok := prediction.Bets[v.ID]; ok && prev.Side != req.Side {
+			authMu.Unlock()
+			http.Error(w, "Ты уже поставил на другой исход!", http.StatusBadRequest)
+			return
+		}
+		if v.Coins < req.Amount {
+			have := v.Coins
+			authMu.Unlock()
+			http.Error(w, fmt.Sprintf("Не хватает монет! Нужно %d, у тебя %d", req.Amount, have), http.StatusPaymentRequired)
+			return
+		}
+		v.Coins -= req.Amount
+		v.Modified = true
+		curBet := prediction.Bets[v.ID]
+		curBet.Side = req.Side
+		curBet.Amount += req.Amount
+		prediction.Bets[v.ID] = curBet
+		if req.Side == "yes" {
+			prediction.YesPool += req.Amount
+		} else {
+			prediction.NoPool += req.Amount
+		}
+		coinsLeft := v.Coins
+		authMu.Unlock()
+
+		broker.Publish(DonateEvent{Type: "prediction", ID: prediction.ID})
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "coins": coinsLeft})
+	})
+
+	mux.HandleFunc("/api/prediction/start", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if syncSecret != "" && r.Header.Get("X-Sync-Secret") != syncSecret {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Title string `json:"title"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		title := strings.TrimSpace(req.Title)
+		if title == "" {
+			title = "Выиграет эту катку?"
+		}
+		authMu.Lock()
+		if prediction.Status == "open" || prediction.Status == "locked" {
+			authMu.Unlock()
+			http.Error(w, "Сначала заверши текущую ставку!", http.StatusBadRequest)
+			return
+		}
+		prediction = Prediction{
+			ID:        randomHex(6),
+			Title:     title,
+			Status:    "open",
+			Bets:      make(map[string]Bet),
+			CreatedAt: time.Now(),
+		}
+		authMu.Unlock()
+		log.Printf("Prediction started: %s", title)
+		broker.Publish(DonateEvent{Type: "prediction", ID: prediction.ID})
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+
+	mux.HandleFunc("/api/prediction/lock", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if syncSecret != "" && r.Header.Get("X-Sync-Secret") != syncSecret {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		authMu.Lock()
+		if prediction.Status == "open" {
+			prediction.Status = "locked"
+		}
+		authMu.Unlock()
+		broker.Publish(DonateEvent{Type: "prediction", ID: prediction.ID})
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+
+	mux.HandleFunc("/api/prediction/resolve", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if syncSecret != "" && r.Header.Get("X-Sync-Secret") != syncSecret {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Winner string `json:"winner"` // "yes", "no", "cancel"
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid JSON", http.StatusBadRequest)
+			return
+		}
+		if req.Winner != "yes" && req.Winner != "no" && req.Winner != "cancel" {
+			http.Error(w, "Invalid winner", http.StatusBadRequest)
+			return
+		}
+		authMu.Lock()
+		if prediction.Status != "open" && prediction.Status != "locked" {
+			authMu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"ok":true,"alreadyResolved":true}`)
+			return
+		}
+		totalPool := prediction.YesPool + prediction.NoPool
+		winPool := prediction.YesPool
+		if req.Winner == "no" {
+			winPool = prediction.NoPool
+		}
+		if req.Winner == "cancel" || winPool == 0 {
+			for uid, b := range prediction.Bets {
+				if v, ok := viewers[uid]; ok {
+					v.Coins += b.Amount
+					v.Modified = true
+				}
+			}
+			if req.Winner == "cancel" {
+				prediction.Status = "cancelled"
+			} else {
+				prediction.Status = "resolved"
+				prediction.Winner = req.Winner
+			}
+		} else {
+			for uid, b := range prediction.Bets {
+				if b.Side == req.Winner {
+					payout := (b.Amount * totalPool) / winPool
+					if payout < b.Amount {
+						payout = b.Amount
+					}
+					if v, ok := viewers[uid]; ok {
+						v.Coins += payout
+						v.Modified = true
+					}
+				}
+			}
+			prediction.Status = "resolved"
+			prediction.Winner = req.Winner
+		}
+		statusOut := prediction.Status
+		winnerOut := prediction.Winner
+		authMu.Unlock()
+		log.Printf("Prediction resolved: status=%s winner=%s pool=%d", statusOut, winnerOut, totalPool)
+		broker.Publish(DonateEvent{Type: "prediction", ID: prediction.ID})
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "status": statusOut, "winner": winnerOut})
+	})
+
 	addr := fmt.Sprintf(":%d", *port)
 	log.Printf("Donate server listening on http://localhost%s", addr)
 	log.Fatal(http.ListenAndServe(addr, mux))
@@ -1066,6 +1309,7 @@ const sendPageHTML = `<!DOCTYPE html>
   <div class="tabs">
     <button type="button" class="tab active" onclick="switchTab('donate', this)">💸 Донат</button>
     <button type="button" class="tab" onclick="switchTab('chat', this)">💬 Чат</button>
+    <button type="button" class="tab" id="predTabBtn" onclick="switchTab('pred', this)">🎲 Ставки</button>
   </div>
   <form id="form">
     <div class="row">
@@ -1103,6 +1347,37 @@ const sendPageHTML = `<!DOCTYPE html>
     <button type="submit" id="btn">Отправить на экран</button>
     <div class="status" id="status"></div>
   </form>
+  <div id="predFields" style="display:none;">
+    <div style="background:#101018;border:1px solid #2f2f45;border-radius:12px;padding:14px;margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <b id="predTitle" style="color:#ffd166;font-size:16px;">Нет активной ставки</b>
+        <span id="predBadge" style="font-size:12px;color:#a8a8be;">Ожидание</span>
+      </div>
+      <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px;">
+        <span style="color:#4ade80;">✅ Да: <b id="predYesPool">0</b> 🪙 (<span id="predYesMult">x1.00</span>)</span>
+        <span style="color:#f87171;">❌ Нет: <b id="predNoPool">0</b> 🪙 (<span id="predNoMult">x1.00</span>)</span>
+      </div>
+      <div style="height:8px;background:#232334;border-radius:99px;overflow:hidden;display:flex;">
+        <div id="predBarYes" style="width:50%;background:#4ade80;transition:width .25s;"></div>
+        <div id="predBarNo" style="width:50%;background:#f87171;transition:width .25s;"></div>
+      </div>
+      <div id="predMyBet" style="margin-top:8px;font-size:12px;color:#a8a8be;"></div>
+    </div>
+    <div id="predBetControls" style="display:none;">
+      <label>Сколько монет поставить</label>
+      <input type="text" id="predAmt" inputmode="numeric" value="50" maxlength="9" oninput="this.value=this.value.replace(/[^0-9]/g,'').replace(/^0+/,'')">
+      <div class="presets">
+        <button type="button" class="preset" onclick="document.getElementById('predAmt').value='50'">50 🪙</button>
+        <button type="button" class="preset" onclick="document.getElementById('predAmt').value='150'">150 🪙</button>
+        <button type="button" class="preset" onclick="document.getElementById('predAmt').value='300'">300 🪙</button>
+      </div>
+      <div class="row">
+        <button type="button" onclick="placeBet('yes')" style="background:#22c55e;color:#052e16;">✅ Ставка на ДА</button>
+        <button type="button" onclick="placeBet('no')" style="background:#ef4444;color:#fff;">❌ Ставка на НЕТ</button>
+      </div>
+    </div>
+    <div class="status" id="predStatus"></div>
+  </div>
   </div>
 </div>
 <script>
@@ -1161,11 +1436,14 @@ function switchTab(m, el) {
   mode = m;
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   el.classList.add('active');
+  document.getElementById('form').style.display = m === 'pred' ? 'none' : 'block';
+  document.getElementById('predFields').style.display = m === 'pred' ? 'block' : 'none';
   document.getElementById('donateFields').style.display = m === 'donate' ? 'block' : 'none';
   document.getElementById('amtCol').style.display = m === 'donate' ? 'block' : 'none';
   document.getElementById('chatFields').style.display = m === 'chat' ? 'block' : 'none';
   updateDonateBtn();
   statusEl.textContent = '';
+  if (m === 'pred') loadPrediction();
 }
 
 function formatTimer(sec, live) {
@@ -1238,11 +1516,64 @@ function appendChat(name, msg) {
   chatLog.scrollTop = chatLog.scrollHeight;
 }
 
+async function loadPrediction() {
+  try {
+    const r = await fetch('/api/prediction');
+    const d = await r.json();
+    const tabBtn = document.getElementById('predTabBtn');
+    tabBtn.textContent = d.status === 'open' ? '🎲 Ставки 🔴' : '🎲 Ставки';
+    document.getElementById('predTitle').textContent = d.title || 'Нет активной ставки';
+    const stMap = {none:'Нет ставки', open:'🟢 Приём ставок', locked:'🔒 Идёт матч', resolved:'🏁 Завершено', cancelled:'↩️ Отменено'};
+    let badge = stMap[d.status] || d.status;
+    if (d.status === 'resolved') badge += d.winner === 'yes' ? ' (Победа ДА)' : ' (Победа НЕТ)';
+    document.getElementById('predBadge').textContent = badge;
+    const yp = d.yesPool || 0, np = d.noPool || 0, tot = yp + np;
+    document.getElementById('predYesPool').textContent = yp;
+    document.getElementById('predNoPool').textContent = np;
+    document.getElementById('predYesMult').textContent = (yp > 0 && tot > 0) ? ('x' + (tot / yp).toFixed(2)) : 'x1.00';
+    document.getElementById('predNoMult').textContent = (np > 0 && tot > 0) ? ('x' + (tot / np).toFixed(2)) : 'x1.00';
+    const pctYes = tot > 0 ? Math.round((yp * 100) / tot) : 50;
+    document.getElementById('predBarYes').style.width = pctYes + '%';
+    document.getElementById('predBarNo').style.width = (100 - pctYes) + '%';
+    const myEl = document.getElementById('predMyBet');
+    myEl.textContent = d.myBet ? ('Твоя ставка: ' + d.myBet.amount + ' 🪙 на ' + (d.myBet.side === 'yes' ? 'ДА ✅' : 'НЕТ ❌')) : '';
+    document.getElementById('predBetControls').style.display = (d.status === 'open' && authEnabled) ? 'block' : 'none';
+  } catch (_) {}
+}
+
+async function placeBet(side) {
+  const st = document.getElementById('predStatus');
+  const amtStr = document.getElementById('predAmt').value.trim();
+  if (!/^[1-9][0-9]{0,8}$/.test(amtStr)) {
+    st.textContent = '❌ Введи сумму от 1 (только цифры)';
+    st.style.color = '#f87171';
+    return;
+  }
+  try {
+    const r = await fetch('/api/prediction/bet', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({side, amount: parseInt(amtStr, 10)})
+    });
+    if (!r.ok) throw new Error(await r.text());
+    st.textContent = '✅ Ставка принята!';
+    st.style.color = '#4ade80';
+    loadPrediction();
+    loadMe();
+  } catch (e) {
+    st.textContent = '❌ ' + e.message;
+    st.style.color = '#f87171';
+  }
+}
+
+loadPrediction();
+
 const es = new EventSource('/events');
 es.onmessage = (e) => {
   try {
     const ev = JSON.parse(e.data);
     if (ev.type === 'chat') appendChat(ev.name, ev.message);
+    if (ev.type === 'prediction') { loadPrediction(); if (authEnabled) loadMe(); }
   } catch (_) {}
 };
 
