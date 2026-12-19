@@ -2033,6 +2033,76 @@ func isSkipped(ch chan struct{}) bool {
 	}
 }
 
+func speakTextLocal(spokenText, id string, vol int, skip chan struct{}) {
+	cfgNow := getConfig()
+	if cfgNow.Muted || vol <= 0 {
+		return
+	}
+	var wavPath string
+	var mp3Files []string
+	var err error
+	switch cfgNow.Voice {
+	case "irina":
+		wavPath, err = generateIrinaTTS(spokenText, id)
+	case "piper":
+		wavPath, err = generatePiperTTS(spokenText, id)
+		if err != nil {
+			log.Printf("Piper unavailable (%v), falling back to Windows Ирина", err)
+			wavPath, err = generateIrinaTTS(spokenText, id)
+		}
+	default:
+		mp3Files, err = fetchGoogleTTSMp3s(spokenText, id)
+		if err != nil {
+			log.Printf("Google TTS unavailable (%v), falling back to Windows Ирина", err)
+			wavPath, err = generateIrinaTTS(spokenText, id)
+		}
+	}
+	if err != nil {
+		log.Printf("TTS audio error: %v", err)
+		return
+	}
+	for _, mp := range mp3Files {
+		if isSkipped(skip) {
+			break
+		}
+		playCustomFileSkippable(mp, vol, skip)
+	}
+	if wavPath != "" && !isSkipped(skip) {
+		playWavFileSkippable(wavPath, vol, skip)
+	}
+	if wavPath != "" {
+		_ = os.Remove(wavPath)
+	}
+	for _, mp := range mp3Files {
+		_ = os.Remove(mp)
+	}
+}
+
+var bgSpeechQueue = make(chan string, 16)
+
+func init() {
+	go func() {
+		for text := range bgSpeechQueue {
+			// Wait briefly if a donation alert is currently playing so we don't interrupt it
+			for i := 0; i < 40; i++ {
+				skipMu.Lock()
+				busy := skipCh != nil
+				skipMu.Unlock()
+				if !busy {
+					break
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
+			c := getConfig()
+			if c.Muted || c.VolumePercent <= 0 {
+				continue
+			}
+			id := fmt.Sprintf("bet_%d", time.Now().UnixNano())
+			speakTextLocal(text, id, c.VolumePercent, nil)
+		}
+	}()
+}
+
 func workerLoop(flagServer string, queue chan DonateEvent) {
 	go func() {
 		for ev := range queue {
@@ -2216,7 +2286,16 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 					log.Printf("💬 Чат: %s: %s", ev.Name, ev.Message)
 				}
 				handleChatMessage(ev.Name, ev.Message)
-			} else {
+			} else if ev.Type == "prediction" {
+				if ev.Name != "" {
+					log.Printf("🎲 Ставка: %s поставил %s монет %s", ev.Name, ev.Amount, ev.Message)
+					select {
+					case bgSpeechQueue <- fmt.Sprintf("%s сделал ставку %s %s", ev.Name, ev.Amount, ev.Message):
+					default:
+					}
+				}
+				continue
+			} else if ev.Type == "" || ev.Type == "donate" {
 				if ev.DiscordName != "" && ev.DiscordName != ev.Name {
 					log.Printf("💸 Прилетел донат: %s (Discord: %s) (%s): %s", ev.Name, ev.DiscordName, ev.Amount, ev.Message)
 				} else {

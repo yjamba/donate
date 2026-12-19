@@ -1104,7 +1104,17 @@ func main() {
 		coinsLeft := v.Coins
 		authMu.Unlock()
 
-		broker.Publish(DonateEvent{Type: "prediction", ID: prediction.ID})
+		sideLabel := "на ДА"
+		if req.Side == "no" {
+			sideLabel = "на НЕТ"
+		}
+		broker.Publish(DonateEvent{
+			Type:    "prediction",
+			ID:      prediction.ID,
+			Name:    v.Name,
+			Amount:  strconv.FormatInt(req.Amount, 10),
+			Message: sideLabel,
+		})
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "coins": coinsLeft})
 	})
