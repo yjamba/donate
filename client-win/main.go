@@ -342,7 +342,8 @@ var (
 		GoalTitle:          "На Аркану",
 		GoalTarget:         50000,
 		GoalPosition:       "left-top",
-		BannerTheme:        "tiered",
+		SyncSecret:         "",
+		GsiAutoPredict:     true,
 	}
 )
 
@@ -364,6 +365,7 @@ var (
 	lastGsiMatch    string
 	lastGsiState    string
 	gsiMatchStarted bool
+	gsiMatchLocked  bool
 )
 
 type uiLogWriter struct{}
@@ -390,9 +392,37 @@ func exeDir() string {
 	return filepath.Dir(exePath)
 }
 
+func dataDir() string {
+	if uDir, err := os.UserConfigDir(); err == nil && uDir != "" {
+		d := filepath.Join(uDir, "DonateOverlay")
+		_ = os.MkdirAll(d, 0755)
+		return d
+	}
+	return exeDir()
+}
+
+func readDataFile(filename string) ([]byte, error) {
+	primary := filepath.Join(dataDir(), filename)
+	if data, err := os.ReadFile(primary); err == nil {
+		return data, nil
+	}
+	// One-time migration from legacy exeDir() if primary doesn't exist yet
+	legacy := filepath.Join(exeDir(), filename)
+	if legacy != primary {
+		if data, err := os.ReadFile(legacy); err == nil {
+			_ = os.WriteFile(primary, data, 0644)
+			return data, nil
+		}
+	}
+	return nil, os.ErrNotExist
+}
+
+func writeDataFile(filename string, data []byte) error {
+	return os.WriteFile(filepath.Join(dataDir(), filename), data, 0644)
+}
+
 func loadConfig() {
-	path := filepath.Join(exeDir(), "config.json")
-	data, err := os.ReadFile(path)
+	data, err := readDataFile("config.json")
 	if err != nil {
 		return
 	}
@@ -534,8 +564,11 @@ func saveConfig(c AppConfig) {
 	cfgMu.Unlock()
 
 	data, _ := json.MarshalIndent(c, "", "  ")
-	_ = os.WriteFile(filepath.Join(exeDir(), "config.json"), data, 0644)
-	log.Printf("⚙️ Конфиг сохранён: voice=%s, gsiAutoPredict=%v", c.Voice, c.GsiAutoPredict)
+	if err := writeDataFile("config.json", data); err != nil {
+		log.Printf("❌ Ошибка сохранения config.json: %v", err)
+	} else {
+		log.Printf("⚙️ Конфиг сохранён: voice=%s, gsiAutoPredict=%v", c.Voice, c.GsiAutoPredict)
+	}
 }
 
 func getConfig() AppConfig {
@@ -1138,7 +1171,7 @@ type savedStats struct {
 }
 
 func loadStats() {
-	data, err := os.ReadFile(filepath.Join(exeDir(), "stats.json"))
+	data, err := readDataFile("stats.json")
 	if err != nil {
 		return
 	}
@@ -1165,7 +1198,9 @@ func saveStats() {
 	}
 	goalMu.Unlock()
 	if data, err := json.MarshalIndent(s, "", "  "); err == nil {
-		_ = os.WriteFile(filepath.Join(exeDir(), "stats.json"), data, 0644)
+		if wErr := writeDataFile("stats.json", data); wErr != nil {
+			log.Printf("⚠️ Ошибка сохранения stats.json: %v", wErr)
+		}
 	}
 }
 
@@ -2627,12 +2662,8 @@ type BalanceRecord struct {
 	Coins     int64  `json:"coins"`
 }
 
-func balancesFilePath() string {
-	return filepath.Join(exeDir(), "balances.json")
-}
-
 func loadLocalBalances() []BalanceRecord {
-	data, err := os.ReadFile(balancesFilePath())
+	data, err := readDataFile("balances.json")
 	if err != nil {
 		return nil
 	}
@@ -2651,7 +2682,9 @@ func saveLocalBalances(list []BalanceRecord) {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(balancesFilePath(), data, 0644)
+	if err := writeDataFile("balances.json", data); err != nil {
+		log.Printf("⚠️ Ошибка сохранения balances.json: %v", err)
+	}
 }
 
 func balanceSyncLoop(flagServer string) {
@@ -3194,6 +3227,7 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 				MatchID   string `json:"matchid"`
 				GameState string `json:"game_state"`
 				WinTeam   string `json:"win_team"`
+				ClockTime int    `json:"clock_time"`
 			} `json:"map"`
 			Player struct {
 				TeamName string `json:"team_name"`
@@ -3211,9 +3245,10 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 			lastGsiState = gs
 			if gs == "DOTA_GAMERULES_STATE_INIT" || gs == "DOTA_GAMERULES_STATE_DISCONNECT" {
 				gsiMatchStarted = false
+				gsiMatchLocked = false
 			}
 			if prevState != gs {
-				log.Printf("🎮 Dota 2 GSI: %s (match=%s, autoPred=%v, started=%v, win=%q, myTeam=%q)", gs, payload.Map.MatchID, autoPred, gsiMatchStarted, payload.Map.WinTeam, payload.Player.TeamName)
+				log.Printf("🎮 Dota 2 GSI: %s (match=%s, clock=%d, autoPred=%v, started=%v, win=%q, myTeam=%q)", gs, payload.Map.MatchID, payload.Map.ClockTime, autoPred, gsiMatchStarted, payload.Map.WinTeam, payload.Player.TeamName)
 			}
 			if !autoPred && (gs == "DOTA_GAMERULES_STATE_HERO_SELECTION" || gs == "DOTA_GAMERULES_STATE_STRATEGY_TIME") && prevState != gs {
 				log.Println("ℹ️ Dota 2 GSI: стадия пиков, но тумблер «Авто-ставки по Dota 2 GSI» выключен")
@@ -3222,19 +3257,25 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 			if autoPred && !gsiMatchStarted && (gs == "DOTA_GAMERULES_STATE_HERO_SELECTION" || gs == "DOTA_GAMERULES_STATE_STRATEGY_TIME" || gs == "DOTA_GAMERULES_STATE_PRE_GAME") {
 				if payload.Map.MatchID == "" || payload.Map.MatchID != lastGsiMatch || prevState != gs {
 					gsiMatchStarted = true
+					gsiMatchLocked = false
 					if payload.Map.MatchID != "" {
 						lastGsiMatch = payload.Map.MatchID
 					}
 					shouldStart = true
 				}
 			}
-			shouldLock := autoPred && gs == "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" && prevState != gs
+			shouldLock := false
+			if autoPred && !gsiMatchLocked && gs == "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" && payload.Map.ClockTime >= 300 {
+				gsiMatchLocked = true
+				shouldLock = true
+			}
 			shouldResolve := autoPred && gs == "DOTA_GAMERULES_STATE_POST_GAME" && prevState != gs && payload.Map.WinTeam != "" && payload.Player.TeamName != ""
 			if autoPred && gs == "DOTA_GAMERULES_STATE_POST_GAME" && prevState != gs && (payload.Map.WinTeam == "" || payload.Player.TeamName == "") {
 				log.Printf("⚠️ Dota 2 GSI: POST_GAME без win_team/team_name (win=%q, myTeam=%q)", payload.Map.WinTeam, payload.Player.TeamName)
 			}
 			if shouldResolve {
 				gsiMatchStarted = false
+				gsiMatchLocked = false
 			}
 			gsiMu.Unlock()
 
@@ -3247,7 +3288,7 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 					}
 				}()
 			} else if shouldLock {
-				log.Println("🔒 Dota 2 GSI: матч начался, закрываю приём ставок...")
+				log.Printf("🔒 Dota 2 GSI: 5-я минута матча (clock=%d), закрываю приём ставок...", payload.Map.ClockTime)
 				go func() {
 					_, _, _ = callServerAPI(http.MethodPost, "/api/prediction/lock", map[string]any{})
 				}()
@@ -3481,11 +3522,6 @@ func main() {
 		_ = os.Remove(exePath + ".old")
 	}
 
-	loadConfig()
-	loadStats()
-	initCfg := getConfig()
-	log.Printf("⚙️ Конфиг загружен: voice=%s, gsiAutoPredict=%v, chatEnabled=%v, goalEnabled=%v", initCfg.Voice, initCfg.GsiAutoPredict, initCfg.ChatEnabled, initCfg.GoalEnabled)
-
 	logFile, err := os.OpenFile(filepath.Join(os.TempDir(), "DonateOverlay.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err == nil {
 		log.SetOutput(io.MultiWriter(uiLogWriter{}, logFile, os.Stdout))
@@ -3494,8 +3530,13 @@ func main() {
 		log.SetOutput(io.MultiWriter(uiLogWriter{}, os.Stdout))
 	}
 
+	loadConfig()
+	loadStats()
+
 	log.Println("=== DonateOverlay запускается ===")
 	log.Println("Сверни это окно (НЕ закрывай), чтобы оверлей работал в фоне.")
+	initCfg := getConfig()
+	log.Printf("⚙️ Конфиг загружен: voice=%s, gsiAutoPredict=%v, chatEnabled=%v, goalEnabled=%v", initCfg.Voice, initCfg.GsiAutoPredict, initCfg.ChatEnabled, initCfg.GoalEnabled)
 
 	if cw, _, _ := procGetConsoleWindow.Call(); cw != 0 {
 		procShowWindow.Call(cw, SW_HIDE)
