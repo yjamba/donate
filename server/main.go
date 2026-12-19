@@ -2006,20 +2006,31 @@ async function initWheel() {
       document.getElementById('spinBtn').textContent = '❄️ Крутить за ' + (wheelData.cost || 50) + ' ₿';
       drawWheel(wheelAngle);
       if (wheelData.hasModel) {
-        const s = document.createElement('script');
-        s.type = 'module';
-        s.src = 'https://ajax.googleapis.com/ajax/libs/model-viewer/3.5.0/model-viewer.min.js';
-        document.head.appendChild(s);
-        const mv = document.createElement('model-viewer');
-        mv.id = 'cmViewer';
-        mv.setAttribute('src', '/assets/cm.glb');
-        mv.setAttribute('animation-name', 'spinwheel_idle');
-        mv.setAttribute('autoplay', '');
-        mv.setAttribute('camera-orbit', '0deg 78deg 115%');
-        mv.setAttribute('disable-zoom', '');
-        mv.setAttribute('interaction-prompt', 'none');
-        mv.style.cssText = 'width:100%;height:100%;background:transparent;';
-        document.getElementById('cmSlot').appendChild(mv);
+        if (!document.querySelector('script[data-mv]')) {
+          const s = document.createElement('script');
+          s.type = 'module';
+          s.dataset.mv = '1';
+          s.src = 'https://ajax.googleapis.com/ajax/libs/model-viewer/3.5.0/model-viewer.min.js';
+          document.head.appendChild(s);
+        }
+        customElements.whenDefined('model-viewer').then(() => {
+          const slot = document.getElementById('cmSlot');
+          if (slot.querySelector('model-viewer')) return;
+          const mv = document.createElement('model-viewer');
+          mv.id = 'cmViewer';
+          mv.setAttribute('src', '/assets/cm.glb');
+          mv.setAttribute('animation-name', 'spinwheel_idle');
+          mv.setAttribute('autoplay', '');
+          mv.setAttribute('camera-orbit', '0deg 78deg 115%');
+          mv.setAttribute('disable-zoom', '');
+          mv.setAttribute('interaction-prompt', 'none');
+          mv.style.cssText = 'width:100%;height:100%;background:transparent;';
+          mv.addEventListener('load', () => {
+            mv.animationName = 'spinwheel_idle';
+            if (typeof mv.play === 'function') mv.play();
+          });
+          slot.appendChild(mv);
+        });
       }
     } catch (_) {}
   } else {
@@ -2052,7 +2063,11 @@ async function spinWheel() {
     const cmEl = document.getElementById('cmSlot');
     cmEl.classList.add('casting');
     const mv = document.getElementById('cmViewer');
-    if (mv) mv.setAttribute('animation-name', 'freezing_field_spinwheel');
+    if (mv) {
+      mv.animationName = 'freezing_field_spinwheel';
+      mv.currentTime = 0;
+      if (typeof mv.play === 'function') mv.play();
+    }
     const sc = document.getElementById('snowCanvas');
     const sctx = sc.getContext('2d');
     const flakes = Array.from({length: 34}, () => ({
@@ -2085,7 +2100,11 @@ async function spinWheel() {
         requestAnimationFrame(frame);
       } else {
         cmEl.classList.remove('casting');
-        if (mv) mv.setAttribute('animation-name', 'spinwheel_idle');
+        if (mv) {
+          mv.animationName = 'spinwheel_idle';
+          mv.currentTime = 0;
+          if (typeof mv.play === 'function') mv.play();
+        }
         sctx.clearRect(0, 0, sc.width, sc.height);
         wheelSpinning = false;
         sBtn.disabled = false;
@@ -2333,20 +2352,31 @@ async function initWheel() {
       document.getElementById('spinBtn').textContent = '❄️ Крутить за ' + (wheelData.cost || 50) + ' ₿';
       drawWheel(wheelAngle);
       if (wheelData.hasModel) {
-        const s = document.createElement('script');
-        s.type = 'module';
-        s.src = 'https://ajax.googleapis.com/ajax/libs/model-viewer/3.5.0/model-viewer.min.js';
-        document.head.appendChild(s);
-        const mv = document.createElement('model-viewer');
-        mv.id = 'cmViewer';
-        mv.setAttribute('src', '/assets/cm.glb');
-        mv.setAttribute('animation-name', 'spinwheel_idle');
-        mv.setAttribute('autoplay', '');
-        mv.setAttribute('camera-orbit', '0deg 78deg 115%');
-        mv.setAttribute('disable-zoom', '');
-        mv.setAttribute('interaction-prompt', 'none');
-        mv.style.cssText = 'width:100%;height:100%;background:transparent;';
-        document.getElementById('cmSlot').appendChild(mv);
+        if (!document.querySelector('script[data-mv]')) {
+          const s = document.createElement('script');
+          s.type = 'module';
+          s.dataset.mv = '1';
+          s.src = 'https://ajax.googleapis.com/ajax/libs/model-viewer/3.5.0/model-viewer.min.js';
+          document.head.appendChild(s);
+        }
+        customElements.whenDefined('model-viewer').then(() => {
+          const slot = document.getElementById('cmSlot');
+          if (slot.querySelector('model-viewer')) return;
+          const mv = document.createElement('model-viewer');
+          mv.id = 'cmViewer';
+          mv.setAttribute('src', '/assets/cm.glb');
+          mv.setAttribute('animation-name', 'spinwheel_idle');
+          mv.setAttribute('autoplay', '');
+          mv.setAttribute('camera-orbit', '0deg 78deg 115%');
+          mv.setAttribute('disable-zoom', '');
+          mv.setAttribute('interaction-prompt', 'none');
+          mv.style.cssText = 'width:100%;height:100%;background:transparent;';
+          mv.addEventListener('load', () => {
+            mv.animationName = 'spinwheel_idle';
+            if (typeof mv.play === 'function') mv.play();
+          });
+          slot.appendChild(mv);
+        });
       }
     } catch (_) {}
   } else {
@@ -2379,7 +2409,11 @@ async function spinWheel() {
     const cmEl = document.getElementById('cmSlot');
     cmEl.classList.add('casting');
     const mv = document.getElementById('cmViewer');
-    if (mv) mv.setAttribute('animation-name', 'freezing_field_spinwheel');
+    if (mv) {
+      mv.animationName = 'freezing_field_spinwheel';
+      mv.currentTime = 0;
+      if (typeof mv.play === 'function') mv.play();
+    }
     const sc = document.getElementById('snowCanvas');
     const sctx = sc.getContext('2d');
     const flakes = Array.from({length: 34}, () => ({
@@ -2412,7 +2446,11 @@ async function spinWheel() {
         requestAnimationFrame(frame);
       } else {
         cmEl.classList.remove('casting');
-        if (mv) mv.setAttribute('animation-name', 'spinwheel_idle');
+        if (mv) {
+          mv.animationName = 'spinwheel_idle';
+          mv.currentTime = 0;
+          if (typeof mv.play === 'function') mv.play();
+        }
         sctx.clearRect(0, 0, sc.width, sc.height);
         wheelSpinning = false;
         sBtn.disabled = false;
