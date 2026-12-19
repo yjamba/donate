@@ -160,76 +160,17 @@ type BalanceRecord struct {
 	Coins     int64  `json:"coins"`
 }
 
-func convertToWav(srcPath, key string) string {
-	out := filepath.Join(audioDir, "preset_"+key+".wav")
-	cmd := exec.Command("ffmpeg", "-y", "-i", srcPath, "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", out)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		log.Printf("Failed to convert %s: %v\n%s", srcPath, err, string(output))
-		return ""
-	}
-	return out
-}
-
-func loadSounds(baseDir string) {
-	candidates := []struct {
-		key       string
-		label     string
-		path      string
-		minAmount int
-	}{
-		{"worms_start", "Worms — Dobry początek", filepath.Join(baseDir, "worms-dobry-poczatek.mp3"), 1000},
-		{"worms_thanks", "Worms — Wielkie dzięki", filepath.Join(baseDir, "wielkie-dzieki-worms.mp3"), 5000},
-		{"artas", "Артас — Быть принцем", filepath.Join(baseDir, "artas_-_byt_princem_ne_tak_uzh_legko.mp3"), 10000},
+func loadSounds(_ string) {
+	presets := []SoundItem{
+		{Key: "worms_start", Label: "Worms — Dobry początek", MinAmount: 1000},
+		{Key: "worms_thanks", Label: "Worms — Wielkie dzięki", MinAmount: 5000},
+		{Key: "artas", Label: "Артас — Быть принцем", MinAmount: 10000},
 	}
 
-	// Also scan baseDir/sounds/ if it exists and baseDir isn't already sounds/
-	soundsDir := filepath.Join(baseDir, "sounds")
-	if filepath.Base(baseDir) != "sounds" {
-		if entries, err := os.ReadDir(soundsDir); err == nil {
-			for _, e := range entries {
-				if e.IsDir() {
-					continue
-				}
-				name := e.Name()
-				if name == "worms-dobry-poczatek.mp3" || name == "wielkie-dzieki-worms.mp3" || name == "artas_-_byt_princem_ne_tak_uzh_legko.mp3" {
-					continue
-				}
-				ext := strings.ToLower(filepath.Ext(name))
-				if ext != ".mp3" && ext != ".aac" && ext != ".wav" && ext != ".ogg" {
-					continue
-				}
-				base := strings.TrimSuffix(name, ext)
-				minAmt := 0
-				if m := numRe.FindString(base); m != "" {
-					minAmt, _ = strconv.Atoi(m)
-				}
-				candidates = append(candidates, struct {
-					key       string
-					label     string
-					path      string
-					minAmount int
-				}{
-					key:       "custom_" + base,
-					label:     name,
-					path:      filepath.Join(soundsDir, name),
-					minAmount: minAmt,
-				})
-			}
-		}
-	}
-
-	for _, c := range candidates {
-		if _, err := os.Stat(c.path); err != nil {
-			continue
-		}
-		wav := convertToWav(c.path, c.key)
-		if wav == "" {
-			continue
-		}
-		item := SoundItem{Key: c.key, Label: c.label, WavPath: wav, MinAmount: c.minAmount}
+	for _, item := range presets {
 		sounds = append(sounds, item)
-		soundMap[c.key] = item
-		log.Printf("Loaded sound [%s] minAmount=%d -> %s", c.key, c.minAmount, wav)
+		soundMap[item.Key] = item
+		log.Printf("Registered sound metadata [%s] minAmount=%d", item.Key, item.MinAmount)
 	}
 
 	sort.Slice(sounds, func(i, j int) bool {
