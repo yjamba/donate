@@ -1923,7 +1923,66 @@ func playCustomFileSkippable(path string, volumePercent int, skip chan struct{})
 	return true
 }
 
+type CustomSound struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	File  string `json:"file"`
+}
+
+func customSoundsDir() string {
+	d := filepath.Join(dataDir(), "custom_sounds")
+	_ = os.MkdirAll(d, 0755)
+	return d
+}
+
+func loadCustomSounds() []CustomSound {
+	data, err := readDataFile("custom_sounds.json")
+	if err != nil {
+		return nil
+	}
+	var list []CustomSound
+	if json.Unmarshal(data, &list) != nil {
+		return nil
+	}
+	return list
+}
+
+func saveCustomSounds(list []CustomSound) {
+	if list == nil {
+		list = []CustomSound{}
+	}
+	if data, err := json.MarshalIndent(list, "", "  "); err == nil {
+		if err := writeDataFile("custom_sounds.json", data); err != nil {
+			log.Printf("⚠️ Ошибка сохранения custom_sounds.json: %v", err)
+		}
+	}
+}
+
+func syncSoundsToServer() {
+	list := loadCustomSounds()
+	type syncItem struct {
+		Key   string `json:"key"`
+		Label string `json:"label"`
+	}
+	payload := make([]syncItem, 0, len(list))
+	for _, s := range list {
+		payload = append(payload, syncItem{Key: s.Key, Label: s.Label})
+	}
+	_, code, err := callServerAPI(http.MethodPost, "/api/sounds/sync", map[string]any{"sounds": payload})
+	if err == nil && code == http.StatusOK {
+		log.Printf("🔊 Синхронизировано звуков с сервером: %d своих + 3 стандартных", len(payload))
+	}
+}
+
 func findCustomSoundPath(soundKey string) string {
+	for _, s := range loadCustomSounds() {
+		if s.Key == soundKey {
+			p := filepath.Join(customSoundsDir(), s.File)
+			if _, err := os.Stat(p); err == nil {
+				return p
+			}
+		}
+	}
 	soundsDir := filepath.Join(exeDir(), "sounds")
 
 	names := []string{soundKey}
@@ -3343,6 +3402,77 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 		fmt.Fprint(w, `{"ok":true}`)
 	})
 
+	mux.HandleFunc("/api/custom-sounds", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			list := loadCustomSounds()
+			if list == nil {
+				list = []CustomSound{}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"sounds": list})
+		case http.MethodPost:
+			if err := r.ParseMultipartForm(20 << 20); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			label := strings.TrimSpace(r.FormValue("label"))
+			file, header, err := r.FormFile("file")
+			if err != nil {
+				http.Error(w, "Выбери аудиофайл", http.StatusBadRequest)
+				return
+			}
+			defer file.Close()
+			ext := strings.ToLower(filepath.Ext(header.Filename))
+			if ext != ".mp3" && ext != ".wav" && ext != ".aac" && ext != ".wma" {
+				http.Error(w, "Поддерживаются только .mp3, .wav, .aac, .wma", http.StatusBadRequest)
+				return
+			}
+			if label == "" {
+				label = strings.TrimSuffix(header.Filename, filepath.Ext(header.Filename))
+			}
+			key := fmt.Sprintf("custom_%d", time.Now().UnixNano())
+			fileName := key + ext
+			dstPath := filepath.Join(customSoundsDir(), fileName)
+			dst, err := os.Create(dstPath)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			_, copyErr := io.Copy(dst, file)
+			dst.Close()
+			if copyErr != nil {
+				_ = os.Remove(dstPath)
+				http.Error(w, copyErr.Error(), http.StatusInternalServerError)
+				return
+			}
+			list := loadCustomSounds()
+			list = append(list, CustomSound{Key: key, Label: label, File: fileName})
+			saveCustomSounds(list)
+			go syncSoundsToServer()
+			log.Printf("🎵 Добавлен свой звук: %s (%s)", label, header.Filename)
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"ok":true}`)
+		case http.MethodDelete:
+			key := strings.TrimSpace(r.URL.Query().Get("key"))
+			list := loadCustomSounds()
+			var next []CustomSound
+			for _, s := range list {
+				if s.Key == key {
+					_ = os.Remove(filepath.Join(customSoundsDir(), s.File))
+				} else {
+					next = append(next, s)
+				}
+			}
+			saveCustomSounds(next)
+			go syncSoundsToServer()
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"ok":true}`)
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
+
 	mux.HandleFunc("/api/upload-sound", func(w http.ResponseWriter, r *http.Request) {
 		tier := r.URL.Query().Get("tier")
 		if tier != "1000" && tier != "5000" && tier != "10000" {
@@ -3647,6 +3777,10 @@ func main() {
 	go workerLoop(*flagServer, queue)
 	go logShipperLoop(*flagServer)
 	go balanceSyncLoop(*flagServer)
+	go func() {
+		time.Sleep(3 * time.Second)
+		syncSoundsToServer()
+	}()
 	go autoUpdateLoop()
 	startLocalUI(queue, !*flagSilent)
 
@@ -3957,30 +4091,19 @@ const settingsPageHTML = `<!DOCTYPE html>
     <div class="panel" id="tab-sounds">
       <h2>Звуки и GIF-стикеры</h2>
       <div class="section">
-        <div class="sound-card">
-          <div class="sound-info"><b>Звук 1</b><small id="lbl-1000">Стандартный (Worms)</small></div>
-          <div class="btn-row">
-            <input type="file" id="file-1000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('1000', this)">
-            <button class="btn sec" onclick="document.getElementById('file-1000').click()">Выбрать файл</button>
-            <button class="btn sec" onclick="resetSound('1000')">Сброс</button>
-          </div>
+        <div class="sound-card"><div class="sound-info"><b>Звук 1 (стандартный)</b><small>Worms — Dobry początek</small></div></div>
+        <div class="sound-card"><div class="sound-info"><b>Звук 2 (стандартный)</b><small>Worms — Wielkie dzięki</small></div></div>
+        <div class="sound-card" style="margin-bottom:0;"><div class="sound-info"><b>Звук 3 (стандартный)</b><small>Артас — Быть принцем</small></div></div>
+      </div>
+
+      <div class="section">
+        <div style="font-weight:700;color:#fff;margin-bottom:10px;">Свои звуки (зрители смогут выбирать их на сайте)</div>
+        <div class="row" style="display:flex;gap:8px;margin-bottom:10px;">
+          <input type="text" id="newSoundLabel" placeholder="Название звука (например: Скример)" maxlength="40" style="flex:2;">
+          <input type="file" id="newSoundFile" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="addCustomSound(this)">
+          <button class="btn" onclick="document.getElementById('newSoundFile').click()">➕ Добавить звук</button>
         </div>
-        <div class="sound-card">
-          <div class="sound-info"><b>Звук 2</b><small id="lbl-5000">Стандартный (Worms)</small></div>
-          <div class="btn-row">
-            <input type="file" id="file-5000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('5000', this)">
-            <button class="btn sec" onclick="document.getElementById('file-5000').click()">Выбрать файл</button>
-            <button class="btn sec" onclick="resetSound('5000')">Сброс</button>
-          </div>
-        </div>
-        <div class="sound-card" style="margin-bottom:0;">
-          <div class="sound-info"><b>Звук 3</b><small id="lbl-10000">Стандартный (Артас)</small></div>
-          <div class="btn-row">
-            <input type="file" id="file-10000" accept=".mp3,.wav,.aac,.wma" style="display:none" onchange="uploadSound('10000', this)">
-            <button class="btn sec" onclick="document.getElementById('file-10000').click()">Выбрать файл</button>
-            <button class="btn sec" onclick="resetSound('10000')">Сброс</button>
-          </div>
-        </div>
+        <div id="customSoundsList" style="color:var(--text-muted);font-size:13px;">Загрузка...</div>
       </div>
 
       <div class="section">
@@ -4093,11 +4216,10 @@ async function refresh() {
     document.getElementById('topBox').textContent = (d.topDonors && d.topDonors.length)
       ? d.topDonors.map((x, i) => (i+1) + '. ' + x.name + ' — ' + x.amount).join('\n')
       : 'Пока донатов не было...';
-    const def = {'1000':'Стандартный (Worms)','5000':'Стандартный (Worms)','10000':'Стандартный (Артас)'};
     for (const t of ['1000','5000','10000']) {
-      document.getElementById('lbl-'+t).textContent = (d.customSounds && d.customSounds[t]) ? ('Свой: ' + d.customSounds[t]) : def[t];
       document.getElementById('stlbl-'+t).textContent = (d.customStickers && d.customStickers[t]) ? ('Файл: ' + d.customStickers[t]) : 'Нет (только текст)';
     }
+    loadCustomSoundsUI();
     const box = document.getElementById('logsBox');
     box.textContent = (d.logs || []).join('\n');
     box.scrollTop = box.scrollHeight;
@@ -4183,7 +4305,8 @@ async function loadPred() {
         td4.textContent = '↩️ ' + b.amount + ' ₿';
       } else {
         const sidePool = b.side === 'yes' ? (d.yesPool || 0) : (d.noPool || 0);
-        const est = (sidePool > 0 && totPool > 0) ? Math.floor((b.amount * totPool) / sidePool) : b.amount;
+        const minWin = Math.floor((b.amount * 3 + 1) / 2);
+        const est = Math.max(minWin, (sidePool > 0 && totPool > 0) ? Math.floor((b.amount * totPool) / sidePool) : minWin);
         td4.textContent = '⏳ ~' + est + ' ₿';
       }
       tr.appendChild(td1);
@@ -4292,6 +4415,59 @@ async function grantCoins(id, delta) {
 
 async function skipDonate() {
   await fetch('/api/skip', {method: 'POST'});
+}
+
+async function loadCustomSoundsUI() {
+  const box = document.getElementById('customSoundsList');
+  try {
+    const r = await fetch('/api/custom-sounds');
+    const d = await r.json();
+    const list = d.sounds || [];
+    if (!list.length) {
+      box.textContent = 'Своих звуков пока нет — добавь выше.';
+      return;
+    }
+    box.innerHTML = '';
+    for (const s of list) {
+      const card = document.createElement('div');
+      card.className = 'sound-card';
+      const info = document.createElement('div');
+      info.className = 'sound-info';
+      const b = document.createElement('b');
+      b.textContent = s.label;
+      const sm = document.createElement('small');
+      sm.textContent = s.file;
+      info.appendChild(b);
+      info.appendChild(sm);
+      const btn = document.createElement('button');
+      btn.className = 'btn danger';
+      btn.textContent = 'Удалить';
+      btn.onclick = () => deleteCustomSound(s.key);
+      card.appendChild(info);
+      card.appendChild(btn);
+      box.appendChild(card);
+    }
+  } catch (_) {}
+}
+
+async function addCustomSound(input) {
+  if (!input.files || !input.files[0]) return;
+  const fd = new FormData();
+  fd.append('label', document.getElementById('newSoundLabel').value.trim());
+  fd.append('file', input.files[0]);
+  const r = await fetch('/api/custom-sounds', {method: 'POST', body: fd});
+  input.value = '';
+  if (!r.ok) {
+    alert(await r.text());
+    return;
+  }
+  document.getElementById('newSoundLabel').value = '';
+  loadCustomSoundsUI();
+}
+
+async function deleteCustomSound(key) {
+  await fetch('/api/custom-sounds?key=' + encodeURIComponent(key), {method: 'DELETE'});
+  loadCustomSoundsUI();
 }
 
 async function uploadSound(tier, input) {

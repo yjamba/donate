@@ -128,8 +128,10 @@ type Viewer struct {
 }
 
 var (
-	sounds       []SoundItem
-	soundMap     = make(map[string]SoundItem)
+	soundsMu      sync.RWMutex
+	defaultSounds []SoundItem
+	sounds        []SoundItem
+	soundMap      = make(map[string]SoundItem)
 	stickersDir  string
 	stickerFiles []string
 	stickerSet   = make(map[string]bool)
@@ -192,6 +194,7 @@ func loadSounds(_ string) {
 		{Key: "artas", Label: "Артас — Быть принцем", MinAmount: 10000},
 	}
 
+	defaultSounds = presets
 	for _, item := range presets {
 		sounds = append(sounds, item)
 		soundMap[item.Key] = item
@@ -237,6 +240,8 @@ func pickSoundKey(soundKey, amountStr string) string {
 	if soundKey == "none" {
 		return "none"
 	}
+	soundsMu.RLock()
+	defer soundsMu.RUnlock()
 	if soundKey != "" && soundKey != "auto" {
 		if _, ok := soundMap[soundKey]; ok {
 			return soundKey
@@ -658,11 +663,61 @@ func main() {
 	})
 
 	mux.HandleFunc("/api/sounds", func(w http.ResponseWriter, r *http.Request) {
+		soundsMu.RLock()
+		list := append([]SoundItem(nil), sounds...)
+		soundsMu.RUnlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"sounds":      sounds,
+			"sounds":      list,
 			"pinRequired": pinCode != "",
 		})
+	})
+
+	mux.HandleFunc("/api/sounds/sync", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if syncSecret != "" && r.Header.Get("X-Sync-Secret") != syncSecret {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Sounds []struct {
+				Key   string `json:"key"`
+				Label string `json:"label"`
+			} `json:"sounds"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid JSON", http.StatusBadRequest)
+			return
+		}
+		soundsMu.Lock()
+		newSounds := append([]SoundItem(nil), defaultSounds...)
+		newMap := make(map[string]SoundItem, len(defaultSounds)+len(req.Sounds))
+		for _, item := range defaultSounds {
+			newMap[item.Key] = item
+		}
+		for _, s := range req.Sounds {
+			k := strings.TrimSpace(s.Key)
+			lbl := strings.TrimSpace(s.Label)
+			if k == "" || lbl == "" || k == "none" || k == "auto" {
+				continue
+			}
+			if _, exists := newMap[k]; exists {
+				continue
+			}
+			item := SoundItem{Key: k, Label: lbl}
+			newSounds = append(newSounds, item)
+			newMap[k] = item
+		}
+		sounds = newSounds
+		soundMap = newMap
+		count := len(sounds)
+		soundsMu.Unlock()
+		log.Printf("Synced sounds list from client: %d total", count)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "count": count})
 	})
 
 	mux.HandleFunc("/api/stickers", func(w http.ResponseWriter, r *http.Request) {
@@ -1300,8 +1355,9 @@ func main() {
 			for uid, b := range prediction.Bets {
 				if b.Side == req.Winner {
 					payout := (b.Amount * totalPool) / winPool
-					if payout < b.Amount {
-						payout = b.Amount
+					minWin := (b.Amount*3 + 1) / 2 // Минимум x1.5 при победе
+					if payout < minWin {
+						payout = minWin
 					}
 					if v, ok := viewers[uid]; ok {
 						v.Coins += payout
@@ -1670,8 +1726,9 @@ function updatePredPreview() {
     return;
   }
   const newTot = curYesPool + curNoPool + amt;
-  const winYes = Math.floor((amt * newTot) / (curYesPool + amt));
-  const winNo = Math.floor((amt * newTot) / (curNoPool + amt));
+  const minWin = Math.floor((amt * 3 + 1) / 2);
+  const winYes = Math.max(minWin, Math.floor((amt * newTot) / (curYesPool + amt)));
+  const winNo = Math.max(minWin, Math.floor((amt * newTot) / (curNoPool + amt)));
   el.textContent = 'Прогноз выигрыша: если ДА → ~' + winYes + ' ₿ | если НЕТ → ~' + winNo + ' ₿';
 }
 
@@ -1691,8 +1748,8 @@ async function loadPrediction() {
     curNoPool = np;
     document.getElementById('predYesPool').textContent = yp;
     document.getElementById('predNoPool').textContent = np;
-    document.getElementById('predYesMult').textContent = (yp > 0 && tot > 0) ? ('x' + (tot / yp).toFixed(2)) : 'x1.00';
-    document.getElementById('predNoMult').textContent = (np > 0 && tot > 0) ? ('x' + (tot / np).toFixed(2)) : 'x1.00';
+    document.getElementById('predYesMult').textContent = 'x' + ((yp > 0 && tot > 0) ? Math.max(1.5, tot / yp) : 1.5).toFixed(2);
+    document.getElementById('predNoMult').textContent = 'x' + ((np > 0 && tot > 0) ? Math.max(1.5, tot / np) : 1.5).toFixed(2);
     const pctYes = tot > 0 ? Math.round((yp * 100) / tot) : 50;
     document.getElementById('predBarYes').style.width = pctYes + '%';
     document.getElementById('predBarNo').style.width = (100 - pctYes) + '%';
