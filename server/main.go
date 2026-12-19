@@ -2018,7 +2018,7 @@ async function initWheel() {
           if (slot.querySelector('model-viewer')) return;
           const mv = document.createElement('model-viewer');
           mv.id = 'cmViewer';
-          mv.setAttribute('src', '/assets/cm.glb?v=3');
+          mv.setAttribute('src', '/assets/cm.glb?v=4');
           mv.setAttribute('animation-name', 'spinwheel_idle');
           mv.setAttribute('autoplay', '');
           mv.setAttribute('camera-orbit', '0deg 78deg 115%');
@@ -2364,7 +2364,7 @@ async function initWheel() {
           if (slot.querySelector('model-viewer')) return;
           const mv = document.createElement('model-viewer');
           mv.id = 'cmViewer';
-          mv.setAttribute('src', '/assets/cm.glb?v=3');
+          mv.setAttribute('src', '/assets/cm.glb?v=4');
           mv.setAttribute('animation-name', 'spinwheel_idle');
           mv.setAttribute('autoplay', '');
           mv.setAttribute('camera-orbit', '0deg 78deg 115%');
