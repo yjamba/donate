@@ -13,8 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -127,8 +125,6 @@ type Viewer struct {
 }
 
 var (
-	audioDir string
-	voice    string
 	sounds   []SoundItem
 	soundMap = make(map[string]SoundItem)
 	numRe    = regexp.MustCompile(`\d+`)
@@ -208,151 +204,6 @@ func pickSoundKey(soundKey, amountStr string) string {
 		return chosen.Key
 	}
 	return "none"
-}
-
-func splitTextRunes(text string, maxLen int) []string {
-	words := strings.Fields(text)
-	var chunks []string
-	var cur strings.Builder
-	for _, w := range words {
-		wr := []rune(w)
-		if len(wr) > maxLen {
-			if cur.Len() > 0 {
-				chunks = append(chunks, cur.String())
-				cur.Reset()
-			}
-			for len(wr) > maxLen {
-				chunks = append(chunks, string(wr[:maxLen]))
-				wr = wr[maxLen:]
-			}
-			cur.WriteString(string(wr))
-			continue
-		}
-		curRunes := len([]rune(cur.String()))
-		if curRunes > 0 && curRunes+1+len(wr) > maxLen {
-			chunks = append(chunks, cur.String())
-			cur.Reset()
-		}
-		if cur.Len() > 0 {
-			cur.WriteByte(' ')
-		}
-		cur.WriteString(w)
-	}
-	if cur.Len() > 0 {
-		chunks = append(chunks, cur.String())
-	}
-	if len(chunks) == 0 {
-		return []string{text}
-	}
-	return chunks
-}
-
-func fetchGoogleTTS(id, text string) (string, error) {
-	chunks := splitTextRunes(text, 180)
-	var partFiles []string
-	for i, ch := range chunks {
-		part := filepath.Join(audioDir, fmt.Sprintf("%s_gtts_%d.mp3", id, i))
-		gttsURL := "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=ru&q=" + url.QueryEscape(ch)
-		if out, err := exec.Command("curl", "-fsSL", "-A", "Mozilla/5.0", gttsURL, "-o", part).CombinedOutput(); err != nil {
-			for _, p := range partFiles {
-				_ = os.Remove(p)
-			}
-			return "", fmt.Errorf("curl gtts: %v (%s)", err, string(out))
-		}
-		partFiles = append(partFiles, part)
-	}
-	if len(partFiles) == 1 {
-		return partFiles[0], nil
-	}
-	// Concatenate multiple mp3 chunks via ffmpeg concat demuxer
-	listFile := filepath.Join(audioDir, id+"_parts.txt")
-	var sb strings.Builder
-	for _, p := range partFiles {
-		sb.WriteString("file '" + p + "'\n")
-	}
-	_ = os.WriteFile(listFile, []byte(sb.String()), 0644)
-	outMp3 := filepath.Join(audioDir, id+"_gtts_all.mp3")
-	cmd := exec.Command("ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", outMp3)
-	out, err := cmd.CombinedOutput()
-	_ = os.Remove(listFile)
-	for _, p := range partFiles {
-		_ = os.Remove(p)
-	}
-	if err != nil {
-		return "", fmt.Errorf("ffmpeg gtts concat: %v (%s)", err, string(out))
-	}
-	return outMp3, nil
-}
-
-func buildDonationAudioWithVoice(id, text, voiceMode string) (string, int, error) {
-	ttsAiff := filepath.Join(audioDir, id+"_tts.aiff")
-	ttsEdge := filepath.Join(audioDir, id+"_edge.mp3")
-	ttsEspeak := filepath.Join(audioDir, id+"_espeak.wav")
-	finalWav := filepath.Join(audioDir, id+".wav")
-
-	defer os.Remove(ttsAiff)
-	defer os.Remove(ttsEdge)
-	defer os.Remove(ttsEspeak)
-
-	var srcForConv string
-	if voiceMode == "svetlana" {
-		edgeCmd := exec.Command("edge-tts", "--voice", "ru-RU-SvetlanaNeural", "--text", text, "--write-media", ttsEdge)
-		if out, err := edgeCmd.CombinedOutput(); err == nil {
-			srcForConv = ttsEdge
-		} else {
-			log.Printf("edge-tts failed, falling back: %v (%s)", err, string(out))
-		}
-	}
-
-	if srcForConv == "" {
-		if _, err := exec.LookPath("say"); err == nil {
-			// macOS: fast local built-in 'say'
-			sayCmd := exec.Command("say", "-v", voice, "-o", ttsAiff, text)
-			if out, err := sayCmd.CombinedOutput(); err != nil {
-				return "", 0, fmt.Errorf("say failed: %v (%s)", err, string(out))
-			}
-			srcForConv = ttsAiff
-		} else {
-			// Linux / Render: Google TTS (chunked <=180 chars) -> fallback to built-in espeak-ng (~5MB)
-			if gttsFile, gErr := fetchGoogleTTS(id, text); gErr == nil {
-				defer os.Remove(gttsFile)
-				srcForConv = gttsFile
-			} else {
-				log.Printf("gtts failed, using espeak-ng fallback: %v", gErr)
-				esCmd := exec.Command("espeak-ng", "-v", "ru", "-w", ttsEspeak, text)
-				if eOut, eErr := esCmd.CombinedOutput(); eErr == nil {
-					srcForConv = ttsEspeak
-				} else {
-					return "", 0, fmt.Errorf("all tts failed: %v (%s)", eErr, string(eOut))
-				}
-			}
-		}
-	}
-
-	// Convert TTS audio directly to 22050Hz mono 16-bit PCM WAV
-	convCmd := exec.Command("ffmpeg", "-y", "-i", srcForConv, "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", finalWav)
-	if out, err := convCmd.CombinedOutput(); err != nil {
-		return "", 0, fmt.Errorf("ffmpeg tts convert failed: %v (%s)", err, string(out))
-	}
-
-	// Estimate duration from PCM WAV size: 22050 samples/sec * 2 bytes/sample = 44100 bytes/sec
-	info, err := os.Stat(finalWav)
-	durationMs := 6000
-	if err == nil && info.Size() > 44 {
-		pcmBytes := info.Size() - 44
-		ms := int((pcmBytes * 1000) / 44100)
-		if ms+1200 > durationMs {
-			durationMs = ms + 1200
-		}
-	}
-
-	// Cleanup generated wav after 5 minutes
-	go func(p string) {
-		time.Sleep(5 * time.Minute)
-		_ = os.Remove(p)
-	}(finalWav)
-
-	return "/audio/" + id + ".wav", durationMs, nil
 }
 
 func randomHex(n int) string {
@@ -482,14 +333,8 @@ func main() {
 
 	port := flag.Int("port", defaultPort, "HTTP port")
 	soundsBase := flag.String("sounds-dir", "..", "Base directory with sound files")
-	ttsVoice := flag.String("voice", "Milena", "macOS say voice name")
+	_ = flag.String("voice", "Milena", "Unused legacy flag")
 	flag.Parse()
-
-	voice = *ttsVoice
-	audioDir = filepath.Join(os.TempDir(), "donate-prank-audio")
-	if err := os.MkdirAll(audioDir, 0755); err != nil {
-		log.Fatal(err)
-	}
 
 	loadSounds(*soundsBase)
 	broker := NewBroker()
@@ -547,22 +392,6 @@ func main() {
 			return
 		}
 		fmt.Fprint(w, out)
-	})
-
-	mux.HandleFunc("/api/tts", func(w http.ResponseWriter, r *http.Request) {
-		text := strings.TrimSpace(r.URL.Query().Get("text"))
-		voiceMode := strings.TrimSpace(r.URL.Query().Get("voice"))
-		if text == "" {
-			http.Error(w, "empty text", http.StatusBadRequest)
-			return
-		}
-		id := "tts_" + strconv.FormatInt(time.Now().UnixNano(), 36)
-		audioURL, _, err := buildDonationAudioWithVoice(id, text, voiceMode)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		http.ServeFile(w, r, filepath.Join(audioDir, strings.TrimPrefix(audioURL, "/audio/")))
 	})
 
 	mux.HandleFunc("/auth/discord", func(w http.ResponseWriter, r *http.Request) {
@@ -1065,10 +894,12 @@ func main() {
 		spokenText := fmt.Sprintf("%s задонатил %s. %s", req.Name, req.Amount, req.Message)
 
 		soundKey := pickSoundKey(req.Sound, req.Amount)
-		audioURL, durationMs, err := buildDonationAudioWithVoice(id, spokenText, "")
-		if err != nil {
-			log.Printf("Audio generation error: %v", err)
-			durationMs = 6000
+		durationMs := 3500 + len([]rune(spokenText))*65
+		if durationMs < 5000 {
+			durationMs = 5000
+		}
+		if durationMs > 15000 {
+			durationMs = 15000
 		}
 
 		ev := DonateEvent{
@@ -1079,14 +910,13 @@ func main() {
 			Amount:      req.Amount,
 			Message:     req.Message,
 			SoundKey:    soundKey,
-			AudioURL:    audioURL,
 			DurationMs:  durationMs,
 		}
 		seq := broker.Publish(ev)
 		if discordName != "" && discordName != req.Name {
-			log.Printf("Donate sent #%d: %s (Discord: %s) (%s): %s [audio=%s, %dms]", seq, req.Name, discordName, req.Amount, req.Message, audioURL, durationMs)
+			log.Printf("Donate sent #%d: %s (Discord: %s) (%s): %s [%dms]", seq, req.Name, discordName, req.Amount, req.Message, durationMs)
 		} else {
-			log.Printf("Donate sent #%d: %s (%s): %s [audio=%s, %dms]", seq, req.Name, req.Amount, req.Message, audioURL, durationMs)
+			log.Printf("Donate sent #%d: %s (%s): %s [%dms]", seq, req.Name, req.Amount, req.Message, durationMs)
 		}
 
 		w.Header().Set("Content-Type", "application/json")
@@ -1162,10 +992,8 @@ func main() {
 		fmt.Fprintf(w, `{"ok":true,"id":%q}`, id)
 	})
 
-	mux.Handle("/audio/", http.StripPrefix("/audio/", http.FileServer(http.Dir(audioDir))))
-
 	addr := fmt.Sprintf(":%d", *port)
-	log.Printf("Donate server listening on http://localhost%s (voice=%s)", addr, voice)
+	log.Printf("Donate server listening on http://localhost%s", addr)
 	log.Fatal(http.ListenAndServe(addr, mux))
 }
 
@@ -1471,7 +1299,7 @@ form.addEventListener('submit', async (e) => {
   }
   const dMsg = document.getElementById('message').value.trim();
   if (!dMsg) { btn.disabled = false; return; }
-  statusEl.textContent = 'Генерируем озвучку...';
+  statusEl.textContent = 'Отправляем донат...';
   statusEl.style.color = '#a8a8be';
   let cooldownStarted = false;
   try {

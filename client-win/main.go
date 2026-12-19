@@ -29,6 +29,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 	"unsafe"
 )
 
@@ -332,7 +333,7 @@ var (
 		ChatEnabled:        true,
 		ChatPosition:       "right-top",
 		Muted:              false,
-		Voice:              "server",
+		Voice:              "google",
 		SkipHotkey:         "F8",
 		AutoUpdate:         true,
 		GoalEnabled:        false,
@@ -503,8 +504,8 @@ func saveConfig(c AppConfig) {
 	if c.ChatPosition == "" {
 		c.ChatPosition = "right-top"
 	}
-	if c.Voice == "" {
-		c.Voice = "server"
+	if c.Voice == "" || c.Voice == "server" || c.Voice == "svetlana" {
+		c.Voice = "google"
 	}
 	if c.SkipHotkey == "" {
 		c.SkipHotkey = "F8"
@@ -1871,14 +1872,112 @@ func generatePiperTTS(text, id string) (string, error) {
 	if _, err := os.Stat(espeakDir); err == nil {
 		args = append(args, "--espeak_data", espeakDir)
 	}
+	// Sanitize input text for Piper (strip emojis/rare symbols that may crash phonemizer)
+	var cleanRunes []rune
+	for _, r := range text {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsSpace(r) || strings.ContainsRune(".,!?-:;()'\"", r) {
+			cleanRunes = append(cleanRunes, r)
+		} else {
+			cleanRunes = append(cleanRunes, ' ')
+		}
+	}
+	cleanText := strings.Join(strings.Fields(string(cleanRunes)), " ")
+	if cleanText == "" {
+		cleanText = "донат"
+	}
+
 	cmd := exec.Command(piperExe, args...)
 	cmd.Dir = ttsDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	cmd.Stdin = strings.NewReader(text)
+	cmd.Stdin = strings.NewReader(cleanText)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("piper failed: %v (%s)", err, string(out))
 	}
 	return tmpPath, nil
+}
+
+func splitTextRunes(text string, maxLen int) []string {
+	words := strings.Fields(text)
+	var chunks []string
+	var cur strings.Builder
+	for _, w := range words {
+		wr := []rune(w)
+		if len(wr) > maxLen {
+			if cur.Len() > 0 {
+				chunks = append(chunks, cur.String())
+				cur.Reset()
+			}
+			for len(wr) > maxLen {
+				chunks = append(chunks, string(wr[:maxLen]))
+				wr = wr[maxLen:]
+			}
+			cur.WriteString(string(wr))
+			continue
+		}
+		curRunes := len([]rune(cur.String()))
+		if curRunes > 0 && curRunes+1+len(wr) > maxLen {
+			chunks = append(chunks, cur.String())
+			cur.Reset()
+		}
+		if cur.Len() > 0 {
+			cur.WriteByte(' ')
+		}
+		cur.WriteString(w)
+	}
+	if cur.Len() > 0 {
+		chunks = append(chunks, cur.String())
+	}
+	if len(chunks) == 0 {
+		return []string{text}
+	}
+	return chunks
+}
+
+func fetchGoogleTTSMp3s(text, id string) ([]string, error) {
+	chunks := splitTextRunes(text, 180)
+	client := &http.Client{Timeout: 8 * time.Second}
+	var files []string
+	cleanup := func() {
+		for _, f := range files {
+			_ = os.Remove(f)
+		}
+	}
+	for i, ch := range chunks {
+		gttsURL := "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=ru&q=" + url.QueryEscape(ch)
+		req, err := http.NewRequest(http.MethodGet, gttsURL, nil)
+		if err != nil {
+			cleanup()
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		resp, err := client.Do(req)
+		if err != nil {
+			cleanup()
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			cleanup()
+			return nil, fmt.Errorf("google tts status %d", resp.StatusCode)
+		}
+		tmpPath := filepath.Join(os.TempDir(), fmt.Sprintf("donate_gtts_%s_%d.mp3", id, i))
+		f, err := os.Create(tmpPath)
+		if err != nil {
+			resp.Body.Close()
+			cleanup()
+			return nil, err
+		}
+		_, copyErr := io.Copy(f, resp.Body)
+		resp.Body.Close()
+		f.Close()
+		if copyErr != nil {
+			_ = os.Remove(tmpPath)
+			cleanup()
+			return nil, copyErr
+		}
+		files = append(files, tmpPath)
+	}
+	return files, nil
 }
 
 func generateIrinaTTS(text, id string) (string, error) {
@@ -1932,34 +2031,27 @@ func isSkipped(ch chan struct{}) bool {
 func workerLoop(flagServer string, queue chan DonateEvent) {
 	go func() {
 		for ev := range queue {
-			baseURL := resolveServerURL(flagServer, false)
 			cfgNow := getConfig()
 			spokenText := fmt.Sprintf("%s задонатил %s. %s", ev.Name, ev.Amount, ev.Message)
 
 			var wavPath string
+			var mp3Files []string
 			var err error
 			if ev.ID != "startup" && !cfgNow.Muted {
 				switch cfgNow.Voice {
-				case "piper":
-					wavPath, err = generatePiperTTS(spokenText, ev.ID)
-					if err != nil && ev.AudioURL != "" {
-						log.Printf("Piper unavailable (%v), falling back to server TTS", err)
-						wavPath, err = downloadAudio(baseURL, ev.AudioURL, ev.ID)
-					}
 				case "irina":
 					wavPath, err = generateIrinaTTS(spokenText, ev.ID)
-				case "svetlana":
-					ttsEndpoint := "/api/tts?voice=svetlana&text=" + url.QueryEscape(spokenText)
-					wavPath, err = downloadAudio(baseURL, ttsEndpoint, ev.ID)
-					if err != nil && ev.AudioURL != "" {
-						wavPath, err = downloadAudio(baseURL, ev.AudioURL, ev.ID)
+				case "piper":
+					wavPath, err = generatePiperTTS(spokenText, ev.ID)
+					if err != nil {
+						log.Printf("Piper unavailable (%v), falling back to Windows Ирина", err)
+						wavPath, err = generateIrinaTTS(spokenText, ev.ID)
 					}
 				default:
-					if ev.AudioURL != "" {
-						wavPath, err = downloadAudio(baseURL, ev.AudioURL, ev.ID)
-					} else if strings.HasPrefix(ev.ID, "test_") {
-						ttsEndpoint := "/api/tts?voice=server&text=" + url.QueryEscape(spokenText)
-						wavPath, err = downloadAudio(baseURL, ttsEndpoint, ev.ID)
+					mp3Files, err = fetchGoogleTTSMp3s(spokenText, ev.ID)
+					if err != nil {
+						log.Printf("Google TTS unavailable (%v), falling back to Windows Ирина", err)
+						wavPath, err = generateIrinaTTS(spokenText, ev.ID)
 					}
 				}
 				if err != nil {
@@ -1995,6 +2087,12 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			}
 
 			playAlertSoundSkippable(ev.SoundKey, vol, curSkip)
+			for _, mp := range mp3Files {
+				if isSkipped(curSkip) {
+					break
+				}
+				playCustomFileSkippable(mp, vol, curSkip)
+			}
 			if wavPath != "" && !isSkipped(curSkip) {
 				playWavFileSkippable(wavPath, vol, curSkip)
 			}
@@ -2024,6 +2122,9 @@ func workerLoop(flagServer string, queue chan DonateEvent) {
 			stopWav()
 			if wavPath != "" {
 				_ = os.Remove(wavPath)
+			}
+			for _, mp := range mp3Files {
+				_ = os.Remove(mp)
 			}
 		}
 	}()
@@ -3090,9 +3191,8 @@ const settingsPageHTML = `<!DOCTYPE html>
         <div class="row">
           <label>Голос озвучки <span class="val" id="piperBadge" style="font-size:11px;"></span></label>
           <select id="voice" onchange="saveCfg()">
-            <option value="server">Стандартный (с сервера — Google TTS)</option>
-            <option value="piper">Piper (оффлайн нейросеть на ПК)</option>
-            <option value="svetlana">Светлана (облако Microsoft)</option>
+            <option value="google">Google TTS (напрямую с ПК, резерв: Ирина)</option>
+            <option value="piper">Piper (оффлайн нейросеть на ПК, резерв: Ирина)</option>
             <option value="irina">Ирина (встроенная в Windows)</option>
           </select>
         </div>
