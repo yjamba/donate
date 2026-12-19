@@ -1556,7 +1556,10 @@ const sendPageHTML = `<!DOCTYPE html>
   .wheel-stage { position: relative; width: 100%; height: 290px; display: flex; align-items: center; justify-content: center; overflow: hidden; margin-bottom: 12px; }
   .wheel-tilt { transform: perspective(680px) rotateX(55deg); transform-style: preserve-3d; }
   #wheelCanvas { width: 320px; height: 320px; display: block; filter: drop-shadow(0 18px 25px rgba(0,0,0,0.85)); }
-  .cm-center { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -62%); width: 155px; height: 185px; pointer-events: none; z-index: 3; }
+  .cm-center { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -62%); width: 155px; height: 185px; pointer-events: none; z-index: 3; transition: transform .35s ease, filter .35s ease; }
+  .cm-center.casting { animation: cmUlt 0.7s ease-in-out infinite alternate; filter: drop-shadow(0 0 18px #38bdf8) brightness(1.18); }
+  @keyframes cmUlt { from { transform: translate(-50%, -64%) scale(1.03); } to { transform: translate(-50%, -72%) scale(1.07); } }
+  #snowCanvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
   .cm-pedestal { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -44%) perspective(420px) rotateX(58deg); width: 112px; height: 112px; border-radius: 50%; background: radial-gradient(circle, #38bdf8 0%, #1e293b 55%, #0f172a 100%); border: 4px solid #64748b; box-shadow: 0 0 22px rgba(56,189,248,0.65); z-index: 2; pointer-events: none; }
   .wheel-gem { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); width: 0; height: 0; border-left: 12px solid transparent; border-right: 12px solid transparent; border-bottom: 24px solid #38bdf8; filter: drop-shadow(0 0 10px #38bdf8); z-index: 4; }
 </style>
@@ -1656,6 +1659,7 @@ const sendPageHTML = `<!DOCTYPE html>
       <div class="wheel-tilt"><canvas id="wheelCanvas" width="540" height="540"></canvas></div>
       <div class="cm-pedestal"></div>
       <div id="cmSlot" class="cm-center"></div>
+      <canvas id="snowCanvas" width="420" height="290"></canvas>
       <div class="wheel-gem"></div>
     </div>
     <button type="button" id="spinBtn" onclick="spinWheel()" style="width:100%;padding:14px;border:none;border-radius:10px;font-size:16px;font-weight:700;background:linear-gradient(135deg,#38bdf8,#2563eb);color:#fff;cursor:pointer;">❄️ Крутить за 50 ₿</button>
@@ -2006,9 +2010,7 @@ async function initWheel() {
         document.head.appendChild(s);
         const mv = document.createElement('model-viewer');
         mv.setAttribute('src', '/assets/cm.glb');
-        mv.setAttribute('auto-rotate', '');
-        mv.setAttribute('rotation-per-second', '22deg');
-        mv.setAttribute('camera-orbit', '0deg 78deg 115%');
+        mv.setAttribute('camera-orbit', '-90deg 78deg 115%');
         mv.setAttribute('disable-zoom', '');
         mv.setAttribute('interaction-prompt', 'none');
         mv.style.cssText = 'width:100%;height:100%;background:transparent;';
@@ -2042,6 +2044,17 @@ async function spinWheel() {
     const dur = 4500;
     const t0 = performance.now();
     let lastSector = Math.floor(startAng / step);
+    const cmEl = document.getElementById('cmSlot');
+    cmEl.classList.add('casting');
+    const sc = document.getElementById('snowCanvas');
+    const sctx = sc.getContext('2d');
+    const flakes = Array.from({length: 34}, () => ({
+      a: Math.random() * Math.PI * 2,
+      r: 25 + Math.random() * 145,
+      y: 30 + Math.random() * 210,
+      sp: 0.06 + Math.random() * 0.09,
+      sz: 1.5 + Math.random() * 2.5
+    }));
 
     function frame(now) {
       const t = Math.min(1, (now - t0) / dur);
@@ -2053,9 +2066,19 @@ async function spinWheel() {
         playTick();
       }
       drawWheel(wheelAngle);
+      sctx.clearRect(0, 0, sc.width, sc.height);
+      for (const f of flakes) {
+        f.a += f.sp;
+        const fx = sc.width / 2 + Math.cos(f.a) * f.r;
+        const fy = f.y + Math.sin(f.a * 2) * 10;
+        sctx.beginPath(); sctx.arc(fx, fy, f.sz, 0, Math.PI * 2);
+        sctx.fillStyle = 'rgba(186, 230, 253, 0.85)'; sctx.fill();
+      }
       if (t < 1) {
         requestAnimationFrame(frame);
       } else {
+        cmEl.classList.remove('casting');
+        sctx.clearRect(0, 0, sc.width, sc.height);
         wheelSpinning = false;
         sBtn.disabled = false;
         document.getElementById('uCoins').textContent = d.coins;
@@ -2308,9 +2331,7 @@ async function initWheel() {
         document.head.appendChild(s);
         const mv = document.createElement('model-viewer');
         mv.setAttribute('src', '/assets/cm.glb');
-        mv.setAttribute('auto-rotate', '');
-        mv.setAttribute('rotation-per-second', '22deg');
-        mv.setAttribute('camera-orbit', '0deg 78deg 115%');
+        mv.setAttribute('camera-orbit', '-90deg 78deg 115%');
         mv.setAttribute('disable-zoom', '');
         mv.setAttribute('interaction-prompt', 'none');
         mv.style.cssText = 'width:100%;height:100%;background:transparent;';
@@ -2344,6 +2365,17 @@ async function spinWheel() {
     const dur = 4500;
     const t0 = performance.now();
     let lastSector = Math.floor(startAng / step);
+    const cmEl = document.getElementById('cmSlot');
+    cmEl.classList.add('casting');
+    const sc = document.getElementById('snowCanvas');
+    const sctx = sc.getContext('2d');
+    const flakes = Array.from({length: 34}, () => ({
+      a: Math.random() * Math.PI * 2,
+      r: 25 + Math.random() * 145,
+      y: 30 + Math.random() * 210,
+      sp: 0.06 + Math.random() * 0.09,
+      sz: 1.5 + Math.random() * 2.5
+    }));
 
     function frame(now) {
       const t = Math.min(1, (now - t0) / dur);
@@ -2355,9 +2387,19 @@ async function spinWheel() {
         playTick();
       }
       drawWheel(wheelAngle);
+      sctx.clearRect(0, 0, sc.width, sc.height);
+      for (const f of flakes) {
+        f.a += f.sp;
+        const fx = sc.width / 2 + Math.cos(f.a) * f.r;
+        const fy = f.y + Math.sin(f.a * 2) * 10;
+        sctx.beginPath(); sctx.arc(fx, fy, f.sz, 0, Math.PI * 2);
+        sctx.fillStyle = 'rgba(186, 230, 253, 0.85)'; sctx.fill();
+      }
       if (t < 1) {
         requestAnimationFrame(frame);
       } else {
+        cmEl.classList.remove('casting');
+        sctx.clearRect(0, 0, sc.width, sc.height);
         wheelSpinning = false;
         sBtn.disabled = false;
         document.getElementById('uCoins').textContent = d.coins;
