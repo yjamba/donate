@@ -2009,8 +2009,11 @@ async function initWheel() {
         s.src = 'https://ajax.googleapis.com/ajax/libs/model-viewer/3.5.0/model-viewer.min.js';
         document.head.appendChild(s);
         const mv = document.createElement('model-viewer');
+        mv.id = 'cmViewer';
         mv.setAttribute('src', '/assets/cm.glb');
-        mv.setAttribute('camera-orbit', '-90deg 78deg 115%');
+        mv.setAttribute('animation-name', 'spinwheel_idle');
+        mv.setAttribute('autoplay', '');
+        mv.setAttribute('camera-orbit', '0deg 78deg 115%');
         mv.setAttribute('disable-zoom', '');
         mv.setAttribute('interaction-prompt', 'none');
         mv.style.cssText = 'width:100%;height:100%;background:transparent;';
@@ -2046,6 +2049,8 @@ async function spinWheel() {
     let lastSector = Math.floor(startAng / step);
     const cmEl = document.getElementById('cmSlot');
     cmEl.classList.add('casting');
+    const mv = document.getElementById('cmViewer');
+    if (mv) mv.setAttribute('animation-name', 'freezing_field_spinwheel');
     const sc = document.getElementById('snowCanvas');
     const sctx = sc.getContext('2d');
     const flakes = Array.from({length: 34}, () => ({
@@ -2078,6 +2083,7 @@ async function spinWheel() {
         requestAnimationFrame(frame);
       } else {
         cmEl.classList.remove('casting');
+        if (mv) mv.setAttribute('animation-name', 'spinwheel_idle');
         sctx.clearRect(0, 0, sc.width, sc.height);
         wheelSpinning = false;
         sBtn.disabled = false;
@@ -2330,8 +2336,11 @@ async function initWheel() {
         s.src = 'https://ajax.googleapis.com/ajax/libs/model-viewer/3.5.0/model-viewer.min.js';
         document.head.appendChild(s);
         const mv = document.createElement('model-viewer');
+        mv.id = 'cmViewer';
         mv.setAttribute('src', '/assets/cm.glb');
-        mv.setAttribute('camera-orbit', '-90deg 78deg 115%');
+        mv.setAttribute('animation-name', 'spinwheel_idle');
+        mv.setAttribute('autoplay', '');
+        mv.setAttribute('camera-orbit', '0deg 78deg 115%');
         mv.setAttribute('disable-zoom', '');
         mv.setAttribute('interaction-prompt', 'none');
         mv.style.cssText = 'width:100%;height:100%;background:transparent;';
@@ -2367,6 +2376,8 @@ async function spinWheel() {
     let lastSector = Math.floor(startAng / step);
     const cmEl = document.getElementById('cmSlot');
     cmEl.classList.add('casting');
+    const mv = document.getElementById('cmViewer');
+    if (mv) mv.setAttribute('animation-name', 'freezing_field_spinwheel');
     const sc = document.getElementById('snowCanvas');
     const sctx = sc.getContext('2d');
     const flakes = Array.from({length: 34}, () => ({
@@ -2399,6 +2410,7 @@ async function spinWheel() {
         requestAnimationFrame(frame);
       } else {
         cmEl.classList.remove('casting');
+        if (mv) mv.setAttribute('animation-name', 'spinwheel_idle');
         sctx.clearRect(0, 0, sc.width, sc.height);
         wheelSpinning = false;
         sBtn.disabled = false;
