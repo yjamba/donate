@@ -152,10 +152,11 @@ var (
 	donateCooldownMu sync.Mutex
 	lastDonateByIP   = make(map[string]time.Time)
 
-	authMu           sync.Mutex
-	discordClientID  string
-	discordSecret    string
-	syncSecret       string
+	authMu            sync.Mutex
+	discordClientID   string
+	discordSecret     string
+	syncSecret        string
+	streamerDiscordID string
 	serverBootID     = randomHex(8)
 	balancesRestored bool
 	sessions         = make(map[string]string)    // sessionToken -> discordUserID
@@ -465,6 +466,7 @@ func main() {
 	discordClientID = strings.TrimSpace(os.Getenv("DISCORD_CLIENT_ID"))
 	discordSecret = strings.TrimSpace(os.Getenv("DISCORD_CLIENT_SECRET"))
 	syncSecret = strings.TrimSpace(os.Getenv("SYNC_SECRET"))
+	streamerDiscordID = strings.TrimSpace(os.Getenv("STREAMER_DISCORD_ID"))
 
 	port := flag.Int("port", defaultPort, "HTTP port")
 	soundsBase := flag.String("sounds-dir", "..", "Base directory with sound files")
@@ -985,6 +987,31 @@ func main() {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "restoredCount": restoredCount})
 	})
 
+	mux.HandleFunc("/api/streamer/set", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if syncSecret != "" && r.Header.Get("X-Sync-Secret") != syncSecret {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid JSON", http.StatusBadRequest)
+			return
+		}
+		authMu.Lock()
+		streamerDiscordID = strings.TrimSpace(req.ID)
+		idOut := streamerDiscordID
+		authMu.Unlock()
+		log.Printf("Streamer Discord ID set to: %s", idOut)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "streamerDiscordId": idOut})
+	})
+
 	mux.HandleFunc("/api/balances/grant", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -1072,6 +1099,10 @@ func main() {
 		var cost int64
 		var discordName string
 		if discordEnabled() {
+			if !isStreamLive() {
+				http.Error(w, "🔴 Стрим оффлайн — донаты откроются, когда стример запустит приложение", http.StatusBadRequest)
+				return
+			}
 			v = getSessionViewer(r)
 			if v == nil {
 				http.Error(w, "Сначала войди через Discord!", http.StatusUnauthorized)
@@ -1102,6 +1133,16 @@ func main() {
 			}
 			v.Coins -= cost
 			v.Modified = true
+			if streamerDiscordID != "" && v.ID != streamerDiscordID {
+				sv, ok := viewers[streamerDiscordID]
+				if !ok {
+					sv = &Viewer{ID: streamerDiscordID, Name: "Стример", Modified: true}
+					viewers[streamerDiscordID] = sv
+				}
+				sv.Coins += cost
+				sv.Modified = true
+				log.Printf("Credited +%d BTC to streamer (%s) from %s", cost, streamerDiscordID, v.Name)
+			}
 			authMu.Unlock()
 		}
 
@@ -1284,6 +1325,10 @@ func main() {
 		v := getSessionViewer(r)
 		if v == nil {
 			http.Error(w, "Сначала войди через Discord!", http.StatusUnauthorized)
+			return
+		}
+		if !isStreamLive() {
+			http.Error(w, "🔴 Стрим оффлайн — ставки откроются, когда стример запустит приложение", http.StatusBadRequest)
 			return
 		}
 		var req struct {
@@ -1501,6 +1546,10 @@ func main() {
 			http.Error(w, "Сначала войди через Discord!", http.StatusUnauthorized)
 			return
 		}
+		if !isStreamLive() {
+			http.Error(w, "🔴 Стрим оффлайн — колесо откроется, когда стример запустит приложение", http.StatusBadRequest)
+			return
+		}
 		idx := pickWheelSector()
 		sec := wheelSectors[idx]
 		authMu.Lock()
@@ -1612,11 +1661,14 @@ const sendPageHTML = `<!DOCTYPE html>
       </div>
     </div>
     <div style="text-align:right;">
-      <div class="coins"><span id="uCoins">0</span> ₿</div>
+      <div class="coins" id="coinsBox"><span id="uCoins">0</span> ₿</div>
       <a href="/auth/logout" style="font-size:11px;color:#a8a8be;text-decoration:none;">Выйти</a>
     </div>
   </div>
   <div id="mainApp">
+  <div id="offlineNotice" style="display:none;background:#2a171c;border:1px solid #ef4444;color:#fca5a5;border-radius:10px;padding:10px 12px;font-size:12px;text-align:center;margin-bottom:12px;">
+    🔴 Стрим оффлайн — донаты, ставки и колесо откроются, когда стример запустит приложение
+  </div>
   <div class="tabs">
     <button type="button" class="tab active" onclick="switchTab('donate', this)">💸 Донат</button>
     <button type="button" class="tab" onclick="switchTab('chat', this)">💬 Чат</button>
@@ -1763,6 +1815,8 @@ function switchTab(m, el) {
   document.getElementById('amtCol').style.display = m === 'donate' ? 'block' : 'none';
   document.getElementById('chatFields').style.display = m === 'chat' ? 'block' : 'none';
   updateDonateBtn();
+  if (authEnabled && !lastStreamLive && m === 'donate' && !cooldownActive) btn.disabled = true;
+  else if (!cooldownActive) btn.disabled = false;
   statusEl.textContent = '';
   if (m === 'pred') loadPrediction();
   if (m === 'wheel') initWheel();
@@ -1784,6 +1838,24 @@ setInterval(() => {
   nextRewardSec--;
   document.getElementById('uTimer').textContent = formatTimer(nextRewardSec, true);
 }, 1000);
+
+function applyStreamLiveUI(live, coins) {
+  lastStreamLive = !!live;
+  const notice = document.getElementById('offlineNotice');
+  const coinsBox = document.getElementById('coinsBox');
+  const spinB = document.getElementById('spinBtn');
+  if (authEnabled && !lastStreamLive) {
+    if (notice) notice.style.display = 'block';
+    if (coinsBox) coinsBox.innerHTML = '<span style="color:#a8a8be;font-size:12px;">⏳ Ожидание стрима</span>';
+    if (spinB) spinB.disabled = true;
+    if (mode === 'donate' && !cooldownActive) btn.disabled = true;
+  } else {
+    if (notice) notice.style.display = 'none';
+    if (coinsBox) coinsBox.innerHTML = '<span id="uCoins">' + (coins ?? 0) + '</span> ₿';
+    if (spinB && !wheelSpinning) spinB.disabled = false;
+    if (!cooldownActive) btn.disabled = false;
+  }
+}
 
 async function loadMe() {
   try {
@@ -1807,9 +1879,8 @@ async function loadMe() {
     document.getElementById('uName').textContent = d.user.name;
     document.getElementById('nickHint').textContent = '(Discord: ' + d.user.name + ')';
     if (!nameTouched) document.getElementById('name').value = d.user.name;
-    document.getElementById('uCoins').textContent = d.user.coins;
     if (d.user.avatarUrl) document.getElementById('uAvatar').src = d.user.avatarUrl;
-    lastStreamLive = !!d.streamLive;
+    applyStreamLiveUI(d.streamLive, d.user.coins);
     nextRewardSec = d.user.nextRewardInSec || 0;
     document.getElementById('uTimer').textContent = formatTimer(nextRewardSec, lastStreamLive);
     updateDonateBtn();
@@ -1822,10 +1893,11 @@ setInterval(async () => {
     const r = await fetch('/api/viewer/heartbeat', {method: 'POST'});
     if (!r.ok) return;
     const d = await r.json();
-    document.getElementById('uCoins').textContent = d.coins;
-    lastStreamLive = !!d.streamLive;
+    const wasLive = lastStreamLive;
+    applyStreamLiveUI(d.streamLive, d.coins);
     nextRewardSec = d.nextRewardInSec || 0;
     document.getElementById('uTimer').textContent = formatTimer(nextRewardSec, lastStreamLive);
+    if (!wasLive && lastStreamLive) loadPrediction();
   } catch (_) {}
 }, 30000);
 
@@ -1935,7 +2007,7 @@ async function loadPrediction() {
     document.getElementById('predBarNo').style.width = (100 - pctYes) + '%';
     const myEl = document.getElementById('predMyBet');
     myEl.textContent = d.myBet ? ('Твоя ставка: ' + d.myBet.amount + ' ₿ на ' + (d.myBet.side === 'yes' ? 'ДА ✅' : 'НЕТ ❌')) : '';
-    document.getElementById('predBetControls').style.display = (d.status === 'open' && authEnabled) ? 'block' : 'none';
+    document.getElementById('predBetControls').style.display = (d.status === 'open' && authEnabled && lastStreamLive) ? 'block' : 'none';
     updatePredPreview();
   } catch (_) {}
 }

@@ -85,6 +85,7 @@ type AppConfig struct {
 	BannerTheme        string `json:"bannerTheme"` // tiered, gold, neon
 	SyncSecret         string `json:"syncSecret"`
 	GsiAutoPredict     bool   `json:"gsiAutoPredict"`
+	StreamerDiscordID  string `json:"streamerDiscordId"`
 }
 
 const (
@@ -3119,6 +3120,34 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"viewers": list, "error": syncErr})
 	})
 
+	mux.HandleFunc("/api/viewers/set-streamer", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		c := getConfig()
+		c.StreamerDiscordID = strings.TrimSpace(req.ID)
+		saveConfig(c)
+		out, code, err := callServerAPI(http.MethodPost, "/api/streamer/set", map[string]string{"id": c.StreamerDiscordID})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		if code != http.StatusOK {
+			http.Error(w, strings.TrimSpace(string(out)), code)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(out)
+	})
+
 	mux.HandleFunc("/api/viewers/grant", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -3780,6 +3809,9 @@ func main() {
 	go func() {
 		time.Sleep(3 * time.Second)
 		syncSoundsToServer()
+		if sid := strings.TrimSpace(getConfig().StreamerDiscordID); sid != "" {
+			_, _, _ = callServerAPI(http.MethodPost, "/api/streamer/set", map[string]string{"id": sid})
+		}
 	}()
 	go autoUpdateLoop()
 	startLocalUI(queue, !*flagSilent)
@@ -4394,9 +4426,15 @@ async function loadViewers() {
       btn100.className = 'btn sec';
       btn100.textContent = '+100';
       btn100.onclick = () => grantCoins(v.id, 100);
+      const btnStr = document.createElement('button');
+      btnStr.className = 'btn sec';
+      btnStr.textContent = '👑 Стример';
+      btnStr.title = 'Зачислять все донаты на этот аккаунт';
+      btnStr.onclick = () => setStreamer(v.id, v.name);
       ctrl.appendChild(inp);
       ctrl.appendChild(btnAdd);
       ctrl.appendChild(btn100);
+      ctrl.appendChild(btnStr);
       card.appendChild(info);
       card.appendChild(ctrl);
       box.appendChild(card);
@@ -4404,6 +4442,19 @@ async function loadViewers() {
   } catch (e) {
     box.textContent = 'Ошибка загрузки: ' + e;
   }
+}
+
+async function setStreamer(id, name) {
+  const r = await fetch('/api/viewers/set-streamer', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id})
+  });
+  if (!r.ok) {
+    alert('Ошибка: ' + await r.text());
+    return;
+  }
+  alert('✅ Теперь все донаты будут падать на баланс ' + (name || id) + '!');
 }
 
 async function grantCoins(id, delta) {
