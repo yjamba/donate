@@ -2979,6 +2979,7 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
 		fmt.Fprint(w, settingsPageHTML)
 	})
 
@@ -3119,7 +3120,12 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 			list = []BalanceRecord{}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"viewers": list, "error": syncErr})
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"viewers":           list,
+			"error":             syncErr,
+			"streamerDiscordId": strings.TrimSpace(getConfig().StreamerDiscordID),
+		})
 	})
 
 	mux.HandleFunc("/api/viewers/set-streamer", func(w http.ResponseWriter, r *http.Request) {
@@ -4043,6 +4049,18 @@ const settingsPageHTML = `<!DOCTYPE html>
     <div class="panel" id="tab-viewers">
       <h2>Баллы зрителей (Discord)</h2>
       <div class="section">
+        <div class="row" style="margin-bottom:10px;">
+          <label>👑 Аккаунт стримера (куда зачисляются донаты)</label>
+          <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;" id="streamerCurInfo">Не выбран</div>
+          <div class="btn-row">
+            <select id="streamerSelect" style="flex:1;min-width:180px;"></select>
+            <button class="btn" onclick="applyStreamerSelect()">Выбрать</button>
+            <button class="btn sec" onclick="setStreamer('', '')">Сбросить</button>
+          </div>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:6px;">Ничего вводить вручную не нужно — просто зайди на сайт донатов через Discord, и твой ник появится здесь и в списке ниже.</div>
+        </div>
+      </div>
+      <div class="section">
         <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Лимит выдачи: максимум <b>100 ₿</b> одному зрителю раз в <b>5 часов</b>.</div>
         <div class="btn-row" style="margin-bottom:12px;">
           <button class="btn sec" onclick="loadViewers()">Обновить список</button>
@@ -4391,9 +4409,42 @@ async function installGSI() {
 async function loadViewers() {
   const box = document.getElementById('viewersList');
   try {
-    const r = await fetch('/api/viewers');
+    const r = await fetch('/api/viewers', {cache: 'no-store'});
     const d = await r.json();
     const list = d.viewers || [];
+    const streamerId = (d.streamerDiscordId || '').trim();
+    const curEl = document.getElementById('streamerCurInfo');
+    const sel = document.getElementById('streamerSelect');
+    if (sel) {
+      sel.innerHTML = '';
+      const defOpt = document.createElement('option');
+      defOpt.value = '';
+      defOpt.textContent = list.length ? '— Выбери ник из списка —' : '— Пока никто не заходил через Discord —';
+      sel.appendChild(defOpt);
+      for (const v of list) {
+        const opt = document.createElement('option');
+        opt.value = v.id;
+        opt.textContent = (v.name || 'Зритель') + ' (' + v.coins + ' ₿)';
+        sel.appendChild(opt);
+      }
+      if (streamerId && !list.some(x => x.id === streamerId)) {
+        const customOpt = document.createElement('option');
+        customOpt.value = streamerId;
+        customOpt.textContent = 'ID: ' + streamerId;
+        sel.appendChild(customOpt);
+      }
+      sel.value = streamerId;
+    }
+    if (curEl) {
+      if (streamerId) {
+        const match = list.find(x => x.id === streamerId);
+        curEl.textContent = 'Выбран: ' + (match ? match.name : streamerId);
+        curEl.style.color = '#4ade80';
+      } else {
+        curEl.textContent = 'Не выбран (выбери ник в списке или нажми «👑 Стример» у карточки ниже)';
+        curEl.style.color = '';
+      }
+    }
     if (!list.length) {
       box.textContent = d.error ? ('⚠️ ' + d.error) : 'Пока нет зрителей (список обновится после входа зрителей через Discord).';
       return;
@@ -4431,8 +4482,13 @@ async function loadViewers() {
       btn100.textContent = '+100';
       btn100.onclick = () => grantCoins(v.id, 100);
       const btnStr = document.createElement('button');
-      btnStr.className = 'btn sec';
-      btnStr.textContent = '👑 Стример';
+      const isStr = streamerId && v.id === streamerId;
+      btnStr.className = isStr ? 'btn' : 'btn sec';
+      if (isStr) {
+        btnStr.style.background = '#22c55e';
+        btnStr.style.color = '#052e16';
+      }
+      btnStr.textContent = isStr ? '👑 Стример ✓' : '👑 Стример';
       btnStr.title = 'Зачислять все донаты на этот аккаунт';
       btnStr.onclick = () => setStreamer(v.id, v.name);
       ctrl.appendChild(inp);
@@ -4448,6 +4504,13 @@ async function loadViewers() {
   }
 }
 
+function applyStreamerSelect() {
+  const sel = document.getElementById('streamerSelect');
+  if (!sel || !sel.value) { alert('Выбери ник из списка'); return; }
+  const label = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : sel.value;
+  setStreamer(sel.value, label);
+}
+
 async function setStreamer(id, name) {
   const r = await fetch('/api/viewers/set-streamer', {
     method: 'POST',
@@ -4458,7 +4521,12 @@ async function setStreamer(id, name) {
     alert('Ошибка: ' + await r.text());
     return;
   }
-  alert('✅ Теперь все донаты будут падать на баланс ' + (name || id) + '!');
+  loadViewers();
+  if (id) {
+    alert('✅ Теперь все донаты будут падать на баланс ' + (name || id) + '!');
+  } else {
+    alert('Аккаунт стримера сброшен.');
+  }
 }
 
 async function grantCoins(id, delta) {
