@@ -2587,14 +2587,16 @@ var (
 	lastUpdCheck  time.Time
 )
 
-func checkGitHubUpdate() UpdateInfo {
-	updCacheMu.Lock()
-	if !lastUpdCheck.IsZero() && time.Since(lastUpdCheck) < 60*time.Second {
-		cached := cachedUpdInfo
+func checkGitHubUpdate(force bool) UpdateInfo {
+	if !force {
+		updCacheMu.Lock()
+		if !lastUpdCheck.IsZero() && time.Since(lastUpdCheck) < 60*time.Second {
+			cached := cachedUpdInfo
+			updCacheMu.Unlock()
+			return cached
+		}
 		updCacheMu.Unlock()
-		return cached
 	}
-	updCacheMu.Unlock()
 
 	info := UpdateInfo{CurrentVersion: Version}
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -2835,7 +2837,7 @@ func autoUpdateLoop() {
 	time.Sleep(30 * time.Second)
 	for {
 		if getConfig().AutoUpdate {
-			info := checkGitHubUpdate()
+			info := checkGitHubUpdate(false)
 			if info.Error == "" && info.HasUpdate && info.DownloadURL != "" {
 				skipMu.Lock()
 				busy := skipCh != nil
@@ -3613,7 +3615,9 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 
 	mux.HandleFunc("/api/update/check", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(checkGitHubUpdate())
+		w.Header().Set("Cache-Control", "no-store")
+		force := r.URL.Query().Get("force") == "1"
+		_ = json.NewEncoder(w).Encode(checkGitHubUpdate(force))
 	})
 
 	mux.HandleFunc("/api/update/apply", func(w http.ResponseWriter, r *http.Request) {
@@ -3621,7 +3625,7 @@ func startLocalUI(queue chan DonateEvent, openBrowser bool) {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		info := checkGitHubUpdate()
+		info := checkGitHubUpdate(false)
 		if info.Error != "" {
 			http.Error(w, info.Error, http.StatusBadRequest)
 			return
@@ -4191,7 +4195,7 @@ const settingsPageHTML = `<!DOCTYPE html>
         <div class="row" style="font-size:13px;color:var(--text-muted);margin-top:10px;" id="updStatus">Нажми «Проверить обновления».</div>
         <pre id="updNotes" style="height:120px;margin-bottom:14px;"></pre>
         <div class="btn-row">
-          <button class="btn sec" onclick="checkUpd()">Проверить обновления</button>
+          <button class="btn sec" onclick="checkUpd(true)">Проверить обновления</button>
           <button class="btn" id="updBtn" style="display:none;" onclick="applyUpd()">Обновить и перезапустить</button>
         </div>
       </div>
@@ -4556,12 +4560,12 @@ async function resetSticker(tier) {
   refresh();
 }
 
-async function checkUpd() {
+async function checkUpd(force) {
   const st = document.getElementById('updStatus');
   const btn = document.getElementById('updBtn');
   st.textContent = 'Проверяю GitHub Releases...';
   try {
-    const r = await fetch('/api/update/check');
+    const r = await fetch('/api/update/check' + (force ? '?force=1' : ''), {cache: 'no-store'});
     const u = await r.json();
     document.getElementById('curVer').textContent = u.currentVersion || 'dev';
     document.getElementById('latVer').textContent = u.latestCommit || '-';
