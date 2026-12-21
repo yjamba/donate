@@ -729,6 +729,12 @@ func newDefaultCaravanState() *CaravanState {
 }
 
 func normalizeCaravanState(st *CaravanState) {
+	if st.Rerolls < 0 {
+		st.Rerolls = 0
+	}
+	if st.Rerolls > caravanMaxFreeRerolls {
+		st.Rerolls = caravanMaxFreeRerolls
+	}
 	if st.Candies == nil {
 		st.Candies = map[string]int{}
 	}
@@ -953,8 +959,11 @@ func grantWheelCaravanReward(viewerID string, candies, rerolls int, grantArcana,
 			ck := candyOrder[cryptoRandInt(len(candyOrder))]
 			st.Candies[ck]++
 		}
-		if rerolls > 0 && st.Rerolls < 30 {
+		if rerolls > 0 {
 			st.Rerolls += rerolls
+			if st.Rerolls > caravanMaxFreeRerolls {
+				st.Rerolls = caravanMaxFreeRerolls
+			}
 		}
 		saveCaravanStateDB(viewerID, st)
 	}
