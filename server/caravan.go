@@ -15,7 +15,7 @@ import (
 
 const (
 	caravanBagCostBTC     int64 = 800
-	caravanBagCandyCount  int   = 4
+	caravanBagCandyCount  int   = 10
 	caravanPaidRerollBTC  int64 = 250
 	caravanMaxFreeRerolls int   = 10
 	marketFeePercent      int64 = 10
