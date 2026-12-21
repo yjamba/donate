@@ -61,6 +61,14 @@ func initDB() {
 		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 	);
 	CREATE INDEX IF NOT EXISTS idx_inventory_viewer ON inventory_items(viewer_id);
+	CREATE TABLE IF NOT EXISTS caravan_state (
+		viewer_id TEXT PRIMARY KEY REFERENCES viewers(id) ON DELETE CASCADE,
+		rerolls INT NOT NULL DEFAULT 10,
+		candies_json TEXT NOT NULL DEFAULT '{}',
+		shelf_json TEXT NOT NULL DEFAULT '[]',
+		recipes_json TEXT NOT NULL DEFAULT '[]',
+		updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+	);
 	`
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		log.Printf("⚠️ Ошибка создания таблиц Neon PostgreSQL: %v", err)

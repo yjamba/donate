@@ -1554,6 +1554,9 @@ func main() {
 		}
 		authMu.Unlock()
 		dbSaveViewersBatch(toSave)
+		if winnerOut == "yes" {
+			grantVictoryCaravanBonus()
+		}
 		log.Printf("Prediction resolved: status=%s winner=%s pool=%d", statusOut, winnerOut, totalPool)
 		broker.Publish(DonateEvent{Type: "prediction", ID: prediction.ID})
 		w.Header().Set("Content-Type", "application/json")
@@ -1568,6 +1571,8 @@ func main() {
 			"hasModel": assetsDir != "",
 		})
 	})
+
+	registerCaravanRoutes(mux)
 
 	mux.HandleFunc("/api/wheel/spin", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -1853,7 +1858,7 @@ const sendPageHTML = `<!DOCTYPE html>
         <button type="button" class="d2-subtab active" id="subTabCaravan" onclick="switchArmorySub('caravan')">🍬 Конфетный караван</button>
         <button type="button" class="d2-subtab" id="subTabItems" onclick="switchArmorySub('items')">📦 Все предметы</button>
       </div>
-      <span class="d2-badge-demo">🧪 Визуальная болванка (тест)</span>
+      <span class="d2-badge-demo" id="armorySummaryBadge">🎁 Победа в Доте: +2 реролла и +3 конфеты</span>
     </div>
 
     <div id="armoryCaravanView">
@@ -1871,11 +1876,11 @@ const sendPageHTML = `<!DOCTYPE html>
             <div style="display:flex;align-items:center;gap:10px;">
               <div style="font-size:28px;">🍯</div>
               <div>
-                <div class="d2-pot-count" id="candyTotal">34</div>
+                <div class="d2-pot-count" id="candyTotal">0</div>
                 <div style="font-size:10px;color:#a8a8be;letter-spacing:.06em;">КОНФЕТ</div>
               </div>
             </div>
-            <button type="button" class="d2-btn-metal" style="width:auto;padding:6px 10px;font-size:10px;" onclick="refillCandiesMock()">+ МЕШОЧЕК</button>
+            <button type="button" class="d2-btn-metal" style="width:auto;padding:6px 10px;font-size:10px;" id="buyBagBtn" onclick="buyCandyBag()">+ МЕШОЧЕК (500 ₿)</button>
           </div>
           <div style="font-size:10px;color:#94a3b8;letter-spacing:.08em;margin-bottom:6px;text-align:center;">ВАШИ КОНФЕТЫ</div>
           <div class="d2-candy-grid" id="candyBagGrid"></div>
@@ -1985,7 +1990,7 @@ function switchTab(m, el) {
   statusEl.textContent = '';
   if (m === 'pred') loadPrediction();
   if (m === 'wheel') initWheel();
-  if (m === 'armory') initArmoryMock();
+  if (m === 'armory') initArmory();
 }
 
 let lastStreamLive = false;
@@ -2504,7 +2509,7 @@ form.addEventListener('submit', async (e) => {
   }
 });
 
-// === Mock Armory & Candyworks Caravan ===
+// === Armory & Candyworks Caravan (Live Neon API) ===
 const D2_CANDIES = [
   { id: 'lime', icon: '🍏', bg: '#4d7c0f', name: 'Лайм' },
   { id: 'swirl', icon: '🍥', bg: '#991b1b', name: 'Карамель' },
@@ -2512,53 +2517,39 @@ const D2_CANDIES = [
   { id: 'mint', icon: '🍬', bg: '#0e7490', name: 'Мята' },
   { id: 'choco', icon: '🍫', bg: '#3f3f46', name: 'Шоколад' }
 ];
-const D2_CATALOG = [
-  { id: 'jug_arcana', name: 'Bladeform Legacy', slot: 'ARCANA', rarity: 'arcana', price: 850, isSet: true, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/juggernaut.png', cost: { lime: 4, swirl: 5, berry: 4, mint: 4, choco: 3 } },
-  { id: 'cm_arcana', name: 'Frost Avalanche', slot: 'ARCANA', rarity: 'arcana', price: 820, isSet: true, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/crystal_maiden.png', cost: { lime: 3, swirl: 4, berry: 5, mint: 5, choco: 3 } },
-  { id: 'cult_aktok', name: 'Cult of Aktok', slot: 'ГОЛОВА', rarity: 'immortal', price: 320, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/venomancer.png', cost: { lime: 3, swirl: 2, berry: 2 } },
-  { id: 'gimlek', name: 'Gimlek Decanter', slot: 'ОРУЖИЕ', rarity: 'immortal', price: 197, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/ogre_magi.png', cost: { swirl: 3, choco: 2 } },
-  { id: 'winds_conq', name: 'Winds of Conquest', slot: 'КОМПЛЕКТ', rarity: 'mythical', price: 102, isSet: true, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/legion_commander.png', cost: { lime: 2, swirl: 3, berry: 1 } },
-  { id: 'wings_paladin', name: 'Wings of the Paladin Set', slot: 'КОМПЛЕКТ', rarity: 'rare', price: 68, isSet: true, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/omniknight.png', cost: { lime: 1, swirl: 3 } },
-  { id: 'bristle_ann', name: 'Mega-Kills: Bristleback', slot: 'ДИКТОР', rarity: 'mythical', price: 125, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/bristleback.png', cost: { swirl: 3, berry: 3, choco: 3 } },
-  { id: 'orb_deliv', name: 'Orb of Deliverance', slot: 'ОРУЖИЕ', rarity: 'immortal', price: 122, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/rubick.png', cost: { berry: 2, mint: 3 } },
-  { id: 'glare_tyrant', name: 'Glare of the Tyrant', slot: 'РУКИ', rarity: 'rare', price: 59, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/lich.png', cost: { mint: 2, choco: 2 } },
-  { id: 'pa_taunt', name: 'Насмешка: Deadly Grace', slot: 'НАСМЕШКА', rarity: 'mythical', price: 125, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/phantom_assassin.png', cost: { berry: 3, choco: 2 } },
-  { id: 'pudge_hook', name: 'Ripper’s Reel', slot: 'ОРУЖИЕ', rarity: 'immortal', price: 240, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/pudge.png', cost: { swirl: 4, choco: 3 } },
-  { id: 'invoker_dark', name: 'Dark Artistry Cape', slot: 'СПИНА', rarity: 'immortal', price: 410, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/invoker.png', cost: { berry: 4, mint: 3, choco: 2 } }
-];
 
-let mockInited = false;
-let mockRerolls = 10;
-let mockBag = { lime: 7, swirl: 8, berry: 6, mint: 7, choco: 6 };
-let mockShelf = [];
-let mockInventory = [];
+let armoryInited = false;
+let caravanState = { rerolls: 10, candies: {}, shelf: [], recipes: [], bagPrice: 500, bagCandies: 5, rerollPrice: 150 };
+let inventoryList = [];
 
-function initArmoryMock() {
-  if (mockInited) return;
-  mockInited = true;
-  mockShelf = [D2_CATALOG[6], D2_CATALOG[5], D2_CATALOG[0]];
-  mockInventory = [
-    { ...D2_CATALOG[2], uid: 1 },
-    { ...D2_CATALOG[3], uid: 2 },
-    { ...D2_CATALOG[9], uid: 3 },
-    { ...D2_CATALOG[7], uid: 4 },
-    { ...D2_CATALOG[4], uid: 5 },
-    { ...D2_CATALOG[8], uid: 6 },
-    { ...D2_CATALOG[8], uid: 7 },
-    { ...D2_CATALOG[10], uid: 8 }
-  ];
-  const fromSel = document.getElementById('customFromCandy');
-  const toSel = document.getElementById('customToCandy');
-  if (fromSel && toSel) {
-    D2_CANDIES.forEach((c, idx) => {
-      fromSel.add(new Option(c.icon + ' ' + c.name, c.id));
-      toSel.add(new Option(c.icon + ' ' + c.name, c.id));
-      if (idx === 1) fromSel.selectedIndex = 1;
-      if (idx === 3) toSel.selectedIndex = 3;
-    });
+function updateViewerCoinsUI(coins) {
+  if (typeof coins !== 'number') return;
+  const el = document.getElementById('uCoins');
+  if (el) el.textContent = coins;
+}
+
+function setCaravanStatus(msg, color) {
+  const el = document.getElementById('caravanStatus');
+  if (!el) return;
+  el.textContent = msg;
+  el.style.color = color || '#7b8494';
+}
+
+function initArmory() {
+  if (!armoryInited) {
+    armoryInited = true;
+    const fromSel = document.getElementById('customFromCandy');
+    const toSel = document.getElementById('customToCandy');
+    if (fromSel && toSel && fromSel.options.length === 0) {
+      D2_CANDIES.forEach((c, idx) => {
+        fromSel.add(new Option(c.icon + ' ' + c.name, c.id));
+        toSel.add(new Option(c.icon + ' ' + c.name, c.id));
+        if (idx === 1) fromSel.selectedIndex = 1;
+        if (idx === 3) toSel.selectedIndex = 3;
+      });
+    }
   }
-  renderCaravan();
-  renderArmoryGrid();
+  loadCaravanState();
 }
 
 function switchArmorySub(sub) {
@@ -2566,20 +2557,39 @@ function switchArmorySub(sub) {
   document.getElementById('subTabItems').classList.toggle('active', sub === 'items');
   document.getElementById('armoryCaravanView').style.display = sub === 'caravan' ? 'block' : 'none';
   document.getElementById('armoryItemsView').style.display = sub === 'items' ? 'block' : 'none';
-  if (sub === 'items') renderArmoryGrid();
+  if (sub === 'items') loadInventory();
+}
+
+async function loadCaravanState() {
+  try {
+    const r = await fetch('/api/caravan/state', { cache: 'no-store' });
+    if (!r.ok) {
+      setCaravanStatus('⚠️ ' + await r.text(), '#f87171');
+      return;
+    }
+    caravanState = await r.json();
+    updateViewerCoinsUI(caravanState.coins);
+    renderCaravan();
+  } catch (e) {
+    setCaravanStatus('❌ Ошибка загрузки: ' + e.message, '#f87171');
+  }
 }
 
 function renderCaravan() {
+  const bagBtn = document.getElementById('buyBagBtn');
+  if (bagBtn) bagBtn.textContent = '+ МЕШОЧЕК (' + (caravanState.bagPrice || 500) + ' ₿)';
+
   const slotsEl = document.getElementById('caravanSlots');
   slotsEl.innerHTML = '';
-  mockShelf.forEach((item, idx) => {
+  const bag = caravanState.candies || {};
+  (caravanState.shelf || []).forEach((item, idx) => {
     const card = document.createElement('div');
     card.className = 'd2-slot' + (item.rarity === 'arcana' ? ' arcana' : '');
     let canBuy = true;
     let costHTML = '';
     for (const c of D2_CANDIES) {
       const need = (item.cost && item.cost[c.id]) || 0;
-      if ((mockBag[c.id] || 0) < need) canBuy = false;
+      if ((bag[c.id] || 0) < need) canBuy = false;
       for (let k = 0; k < need; k++) {
         costHTML += '<span class="d2-candy-dot" style="background:' + c.bg + '" title="' + c.name + '">' + c.icon + '</span>';
       }
@@ -2593,22 +2603,28 @@ function renderCaravan() {
     slotsEl.appendChild(card);
   });
 
+  const rerolls = caravanState.rerolls || 0;
   const diceEl = document.getElementById('rerollDice');
   diceEl.innerHTML = '';
   for (let i = 0; i < 10; i++) {
     const d = document.createElement('span');
-    d.className = 'd2-die' + (i >= mockRerolls ? ' used' : '');
+    d.className = 'd2-die' + (i >= rerolls ? ' used' : '');
     d.textContent = '🎲';
     diceEl.appendChild(d);
   }
   const rBtn = document.getElementById('rerollBtn');
-  if (rBtn) rBtn.disabled = mockRerolls <= 0;
+  if (rBtn) {
+    rBtn.disabled = false;
+    rBtn.textContent = rerolls > 0
+      ? ('🎲 ОБНОВИТЬ ПРЕДМЕТЫ (' + rerolls + ')')
+      : ('🎲 ОБНОВИТЬ ЗА ' + (caravanState.rerollPrice || 150) + ' ₿');
+  }
 
   let total = 0;
   const bagEl = document.getElementById('candyBagGrid');
   bagEl.innerHTML = '';
   D2_CANDIES.forEach(c => {
-    const cnt = mockBag[c.id] || 0;
+    const cnt = bag[c.id] || 0;
     total += cnt;
     const cell = document.createElement('div');
     cell.className = 'd2-candy-cell';
@@ -2619,74 +2635,129 @@ function renderCaravan() {
 
   const recEl = document.getElementById('candyRecipes');
   recEl.innerHTML = '';
-  const recipes = [
-    { from: 'lime', fn: 2, to: 'swirl', tn: 2 },
-    { from: 'berry', fn: 1, to: 'choco', tn: 1 },
-    { from: 'mint', fn: 2, to: 'lime', tn: 3 },
-    { from: 'swirl', fn: 1, to: 'mint', tn: 1 }
-  ];
-  recipes.forEach(rp => {
+  (caravanState.recipes || []).forEach((rp, idx) => {
     const fc = D2_CANDIES.find(x => x.id === rp.from);
     const tc = D2_CANDIES.find(x => x.id === rp.to);
+    if (!fc || !tc) return;
     const row = document.createElement('div');
     row.className = 'd2-recipe-row';
     row.innerHTML = '<span>' + fc.icon.repeat(rp.fn) + '</span><span>▶</span><span>' + tc.icon.repeat(rp.tn) + '</span>';
-    row.onclick = () => {
-      if ((mockBag[rp.from] || 0) < rp.fn) return;
-      mockBag[rp.from] -= rp.fn;
-      mockBag[rp.to] = (mockBag[rp.to] || 0) + rp.tn;
-      renderCaravan();
-    };
+    row.onclick = () => exchangeRecipe(idx);
     recEl.appendChild(row);
   });
 }
 
-function rerollCaravan() {
-  if (mockRerolls <= 0) return;
-  mockRerolls--;
-  document.querySelectorAll('.d2-slot').forEach(el => el.classList.add('rolling'));
-  setTimeout(() => {
-    const next = [];
-    for (let i = 0; i < 3; i++) {
-      const pool = Math.random() < 0.12 ? D2_CATALOG.filter(x => x.rarity === 'arcana') : D2_CATALOG.filter(x => x.rarity !== 'arcana');
-      next.push(pool[Math.floor(Math.random() * pool.length)]);
-    }
-    mockShelf = next;
+async function buyCandyBag() {
+  const b = document.getElementById('buyBagBtn');
+  if (b) b.disabled = true;
+  try {
+    const r = await fetch('/api/caravan/buy-bag', { method: 'POST' });
+    if (!r.ok) throw new Error(await r.text());
+    caravanState = await r.json();
+    updateViewerCoinsUI(caravanState.coins);
     renderCaravan();
-    document.getElementById('caravanStatus').textContent = '🎲 Витрина обновлена! Осталось замен: ' + mockRerolls + '/10';
-  }, 240);
-}
-
-function claimCaravanSlot(idx) {
-  const item = mockShelf[idx];
-  if (!item) return;
-  for (const c of D2_CANDIES) {
-    const need = (item.cost && item.cost[c.id]) || 0;
-    if ((mockBag[c.id] || 0) < need) return;
+    const parts = [];
+    for (const c of D2_CANDIES) {
+      const n = (caravanState.added && caravanState.added[c.id]) || 0;
+      if (n > 0) parts.push(c.icon + '×' + n);
+    }
+    setCaravanStatus('🍬 Открыт мешочек: ' + parts.join(' '), '#4ade80');
+  } catch (e) {
+    setCaravanStatus('❌ ' + e.message, '#f87171');
+  } finally {
+    if (b) b.disabled = false;
   }
-  for (const c of D2_CANDIES) {
-    mockBag[c.id] -= (item.cost && item.cost[c.id]) || 0;
+}
+
+async function rerollCaravan() {
+  const rBtn = document.getElementById('rerollBtn');
+  if (rBtn) rBtn.disabled = true;
+  document.querySelectorAll('.d2-slot').forEach(el => el.classList.add('rolling'));
+  try {
+    const r = await fetch('/api/caravan/reroll', { method: 'POST' });
+    if (!r.ok) throw new Error(await r.text());
+    caravanState = await r.json();
+    updateViewerCoinsUI(caravanState.coins);
+    setTimeout(() => {
+      renderCaravan();
+      setCaravanStatus(
+        caravanState.paidReroll
+          ? ('🎲 Витрина обновлена за ' + (caravanState.rerollPrice || 150) + ' ₿!')
+          : ('🎲 Витрина обновлена! Бесплатных замен осталось: ' + caravanState.rerolls + '/10'),
+        '#38bdf8'
+      );
+    }, 220);
+  } catch (e) {
+    document.querySelectorAll('.d2-slot').forEach(el => el.classList.remove('rolling'));
+    if (rBtn) rBtn.disabled = false;
+    setCaravanStatus('❌ ' + e.message, '#f87171');
   }
-  mockInventory.unshift({ ...item, uid: Date.now() + Math.random() });
-  const pool = D2_CATALOG.filter(x => x.rarity !== 'arcana');
-  mockShelf[idx] = pool[Math.floor(Math.random() * pool.length)];
-  renderCaravan();
-  document.getElementById('caravanStatus').textContent = '✅ «' + item.name + '» добавлен в Арсенал (см. вкладку «Все предметы»)!';
 }
 
-function refillCandiesMock() {
-  D2_CANDIES.forEach(c => { mockBag[c.id] += 2; });
-  mockRerolls = Math.min(10, mockRerolls + 2);
-  renderCaravan();
+async function exchangeRecipe(idx) {
+  try {
+    const r = await fetch('/api/caravan/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recipeIdx: idx })
+    });
+    if (!r.ok) throw new Error(await r.text());
+    caravanState = await r.json();
+    renderCaravan();
+    setCaravanStatus('⇄ Конфеты обменены по рецепту!', '#a8a8be');
+  } catch (e) {
+    setCaravanStatus('❌ ' + e.message, '#f87171');
+  }
 }
 
-function exchangeCustomCandy() {
+async function exchangeCustomCandy() {
   const f = document.getElementById('customFromCandy').value;
   const t = document.getElementById('customToCandy').value;
-  if (!f || !t || f === t || (mockBag[f] || 0) < 3) return;
-  mockBag[f] -= 3;
-  mockBag[t] = (mockBag[t] || 0) + 1;
-  renderCaravan();
+  try {
+    const r = await fetch('/api/caravan/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ custom: true, from: f, to: t })
+    });
+    if (!r.ok) throw new Error(await r.text());
+    caravanState = await r.json();
+    renderCaravan();
+    setCaravanStatus('⇄ Свой обмен 3 → 1 выполнен!', '#a8a8be');
+  } catch (e) {
+    setCaravanStatus('❌ ' + e.message, '#f87171');
+  }
+}
+
+async function claimCaravanSlot(idx) {
+  try {
+    const r = await fetch('/api/caravan/claim', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slotIdx: idx })
+    });
+    if (!r.ok) throw new Error(await r.text());
+    caravanState = await r.json();
+    renderCaravan();
+    const nm = caravanState.claimed ? caravanState.claimed.name : 'Предмет';
+    setCaravanStatus('✅ «' + nm + '» добавлен в твой Арсенал!', '#4ade80');
+  } catch (e) {
+    setCaravanStatus('❌ ' + e.message, '#f87171');
+  }
+}
+
+async function loadInventory() {
+  const grid = document.getElementById('armoryGrid');
+  if (grid) grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:#7b8494;padding:24px;">Загрузка Арсенала...</div>';
+  try {
+    const r = await fetch('/api/inventory', { cache: 'no-store' });
+    if (!r.ok) throw new Error(await r.text());
+    const d = await r.json();
+    inventoryList = d.items || [];
+    updateViewerCoinsUI(d.coins);
+    renderArmoryGrid();
+  } catch (e) {
+    if (grid) grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:#f87171;padding:24px;">❌ ' + e.message + '</div>';
+  }
 }
 
 function renderArmoryGrid() {
@@ -2698,9 +2769,9 @@ function renderArmoryGrid() {
   const sortMode = document.getElementById('armorySort').value;
 
   const counts = {};
-  mockInventory.forEach(it => { counts[it.id] = (counts[it.id] || 0) + 1; });
+  inventoryList.forEach(it => { counts[it.id] = (counts[it.id] || 0) + 1; });
 
-  let list = mockInventory.filter(it => {
+  let list = inventoryList.filter(it => {
     if (q && !it.name.toLowerCase().includes(q) && !it.slot.toLowerCase().includes(q)) return false;
     if (onlyDupes && (counts[it.id] || 0) < 2) return false;
     if (onlySets && !it.isSet) return false;
@@ -2717,7 +2788,7 @@ function renderArmoryGrid() {
 
   grid.innerHTML = '';
   if (!list.length) {
-    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:#7b8494;padding:24px;">Предметы не найдены</div>';
+    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:#7b8494;padding:24px;">Арсенал пуст — забирай предметы в Конфетном караване!</div>';
     return;
   }
   list.forEach(it => {
@@ -2728,16 +2799,28 @@ function renderArmoryGrid() {
       '<img class="d2-item-thumb" loading="lazy" src="' + it.img + '" alt="">' +
       '<div class="d2-item-body">' +
         '<div><div class="d2-item-title">' + it.name + '</div><div class="d2-item-slot">' + it.slot + '</div></div>' +
-        '<div class="d2-item-foot"><span>ЕСТЬ У ВАС</span><button type="button" class="d2-sell-btn" onclick="sellMockItem(' + it.uid + ')">+' + it.price + ' ₿</button></div>' +
+        '<div class="d2-item-foot"><span>ЕСТЬ У ВАС</span><button type="button" class="d2-sell-btn" onclick="sellInventoryItem(' + it.uid + ')">+' + it.price + ' ₿</button></div>' +
       '</div>' +
       '<div class="d2-rarity-bar r-' + it.rarity + '"></div>';
     grid.appendChild(card);
   });
 }
 
-function sellMockItem(uid) {
-  mockInventory = mockInventory.filter(x => x.uid !== uid);
-  renderArmoryGrid();
+async function sellInventoryItem(uid) {
+  try {
+    const r = await fetch('/api/inventory/sell', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uid: uid })
+    });
+    if (!r.ok) throw new Error(await r.text());
+    const d = await r.json();
+    inventoryList = inventoryList.filter(x => x.uid !== uid);
+    updateViewerCoinsUI(d.coins);
+    renderArmoryGrid();
+  } catch (e) {
+    alert('❌ ' + e.message);
+  }
 }
 </script>
 </body>
