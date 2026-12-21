@@ -1672,8 +1672,9 @@ const sendPageHTML = `<!DOCTYPE html>
   .d2-sidebar { background: linear-gradient(180deg, #5c4636 0%, #3d2e24 22%, #2c221b 100%); border:1px solid #6e5543; border-radius:6px; padding:12px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.12); }
   .d2-pot-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-bottom:10px; border-bottom:1px solid rgba(255,255,255,0.12); margin-bottom:10px; }
   .d2-pot-count { font-size:24px; font-weight:800; color:#fff; line-height:1; }
-  .d2-candy-grid { display:grid; grid-template-columns: repeat(10, 1fr); gap:3px; margin-bottom:12px; }
-  .d2-candy-cell { aspect-ratio:1/1; background:rgba(15,11,9,0.55); border:1px solid rgba(255,255,255,0.08); border-radius:3px; display:flex; align-items:center; justify-content:center; padding:2px; }
+  .d2-candy-grid { display:grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap:3px; margin-bottom:12px; width:100%; }
+  .d2-candy-cell { aspect-ratio:1/1; min-width:0; overflow:hidden; background:rgba(15,11,9,0.55); border:1px solid rgba(255,255,255,0.08); border-radius:3px; display:flex; align-items:center; justify-content:center; padding:2px; }
+  .d2-candy-cell .d2-candy-ico { width:100%; height:100%; max-width:18px; max-height:18px; }
   .d2-candy-cell.empty { opacity:0.35; }
   .d2-recipe-list { display:flex; flex-direction:column; gap:5px; margin-bottom:10px; }
   .d2-recipe-row { display:grid; grid-template-columns: 1fr 24px 1fr; align-items:center; gap:6px; background:rgba(18,13,10,0.55); border:1px solid rgba(255,255,255,0.09); border-radius:4px; padding:5px 8px; cursor:pointer; }
@@ -1877,7 +1878,7 @@ const sendPageHTML = `<!DOCTYPE html>
         <div class="d2-sidebar">
           <div class="d2-pot-head">
             <div style="display:flex;align-items:center;gap:10px;">
-              <img src="https://static.wikia.nocookie.net/dota2_gamepedia/images/0/0b/Cosmetic_icon_Crownfall_Candy_Sack.png" onerror="this.style.display='none'" style="width:42px;height:36px;object-fit:contain;filter:drop-shadow(0 3px 6px rgba(0,0,0,0.6));" alt="">
+              <svg viewBox="0 0 40 40" style="width:38px;height:38px;flex-shrink:0;filter:drop-shadow(0 3px 6px rgba(0,0,0,0.65));"><path d="M14 9l-3-5h18l-3 5z" fill="#a855f7"/><rect x="13" y="8" width="14" height="4" rx="2" fill="#facc15"/><path d="M11 13c-5 6-5 19 0 22h18c5-3 5-16 0-22z" fill="#9d174d" stroke="#fbcfe8" stroke-width="1.2"/><path d="M15 13c-2 7-2 15 0 22M20 13v22M25 13c2 7 2 15 0 22" stroke="#f472b6" stroke-width="2.2" opacity=".55" fill="none"/><circle cx="15" cy="12" r="2.2" fill="#4ade80"/><circle cx="25" cy="12" r="2.2" fill="#38bdf8"/></svg>
               <div>
                 <div class="d2-pot-count" id="candyTotal">0</div>
                 <div style="font-size:10px;color:#e7d7c9;letter-spacing:.06em;">КОНФЕТЫ</div>
@@ -1891,10 +1892,10 @@ const sendPageHTML = `<!DOCTYPE html>
           <div class="d2-recipe-list" id="candyRecipes"></div>
           <div style="font-size:10px;color:#e7d7c9;letter-spacing:.08em;margin-bottom:6px;text-align:center;font-weight:700;">СВОЙ РЕЦЕПТ (3 → 1)</div>
           <div style="display:flex;gap:6px;align-items:center;">
-            <select id="customFromCandy" style="margin:0;padding:5px;font-size:12px;background:#110f16;"></select>
+            <select id="customFromCandy" style="margin:0;padding:5px;font-size:11px;background:#110f16;flex:1;min-width:0;"></select>
             <span style="color:#a8a8be;font-size:12px;">→</span>
-            <select id="customToCandy" style="margin:0;padding:5px;font-size:12px;background:#110f16;"></select>
-            <button type="button" class="d2-btn-metal" style="width:auto;padding:6px 9px;" onclick="exchangeCustomCandy()">⇄</button>
+            <select id="customToCandy" style="margin:0;padding:5px;font-size:11px;background:#110f16;flex:1;min-width:0;"></select>
+            <button type="button" class="d2-btn-metal" style="width:auto;padding:6px 9px;flex-shrink:0;" onclick="exchangeCustomCandy()">⇄</button>
           </div>
         </div>
       </div>
