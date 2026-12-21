@@ -1584,10 +1584,6 @@ func main() {
 			http.Error(w, "Сначала войди через Discord!", http.StatusUnauthorized)
 			return
 		}
-		if !isStreamLive() {
-			http.Error(w, "🔴 Стрим оффлайн — колесо откроется, когда стример запустит приложение", http.StatusBadRequest)
-			return
-		}
 		idx := pickWheelSector()
 		sec := wheelSectors[idx]
 		authMu.Lock()
@@ -1769,7 +1765,7 @@ const sendPageHTML = `<!DOCTYPE html>
   </div>
   <div id="mainApp">
   <div id="offlineNotice" style="display:none;background:#2a171c;border:1px solid #ef4444;color:#fca5a5;border-radius:10px;padding:10px 12px;font-size:12px;text-align:center;margin-bottom:12px;">
-    🔴 Стрим оффлайн — донаты, ставки и колесо откроются, когда стример запустит приложение
+    🔴 Стрим оффлайн — донаты на экран и майнинг ₿ откроются на стриме (Колесо и Арсенал работают 24/7!)
   </div>
   <div class="tabs">
     <button type="button" class="tab active" onclick="switchTab('donate', this)">💸 Донат</button>
@@ -2015,15 +2011,13 @@ function applyStreamLiveUI(live, coins) {
   const notice = document.getElementById('offlineNotice');
   const coinsBox = document.getElementById('coinsBox');
   const spinB = document.getElementById('spinBtn');
+  if (coinsBox) coinsBox.innerHTML = '<span id="uCoins">' + (coins ?? 0) + '</span> ₿';
+  if (spinB && !wheelSpinning) spinB.disabled = false;
   if (authEnabled && !lastStreamLive) {
     if (notice) notice.style.display = 'block';
-    if (coinsBox) coinsBox.innerHTML = '<span style="color:#a8a8be;font-size:12px;">⏳ Ожидание стрима</span>';
-    if (spinB) spinB.disabled = true;
     if (mode === 'donate' && !cooldownActive) btn.disabled = true;
   } else {
     if (notice) notice.style.display = 'none';
-    if (coinsBox) coinsBox.innerHTML = '<span id="uCoins">' + (coins ?? 0) + '</span> ₿';
-    if (spinB && !wheelSpinning) spinB.disabled = false;
     if (!cooldownActive) btn.disabled = false;
   }
 }
