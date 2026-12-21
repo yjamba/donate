@@ -467,6 +467,7 @@ func main() {
 	discordSecret = strings.TrimSpace(os.Getenv("DISCORD_CLIENT_SECRET"))
 	syncSecret = strings.TrimSpace(os.Getenv("SYNC_SECRET"))
 	streamerDiscordID = strings.TrimSpace(os.Getenv("STREAMER_DISCORD_ID"))
+	initDB()
 
 	port := flag.Int("port", defaultPort, "HTTP port")
 	soundsBase := flag.String("sounds-dir", "..", "Base directory with sound files")
@@ -646,7 +647,9 @@ func main() {
 		v.Name = displayName
 		v.AvatarURL = avatarURL
 		sessions[sessTok] = du.ID
+		snapID, snapName, snapAvatar, snapCoins := v.ID, v.Name, v.AvatarURL, v.Coins
 		authMu.Unlock()
+		dbSaveViewer(snapID, snapName, snapAvatar, snapCoins)
 
 		http.SetCookie(w, &http.Cookie{
 			Name:     "donate_session",
@@ -736,7 +739,11 @@ func main() {
 		}
 		coins := v.Coins
 		watchSec := v.WatchSec
+		snapID, snapName, snapAvatar := v.ID, v.Name, v.AvatarURL
 		authMu.Unlock()
+		if rewarded {
+			dbSaveViewer(snapID, snapName, snapAvatar, coins)
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -981,7 +988,17 @@ func main() {
 			restoredCount++
 		}
 		balancesRestored = true
+		var toSave []BalanceRecord
+		for _, vv := range viewers {
+			toSave = append(toSave, BalanceRecord{
+				ID:        vv.ID,
+				Name:      vv.Name,
+				AvatarURL: vv.AvatarURL,
+				Coins:     vv.Coins,
+			})
+		}
 		authMu.Unlock()
+		dbSaveViewersBatch(toSave)
 		log.Printf("Restored %d viewer balances from client", restoredCount)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "restoredCount": restoredCount})
@@ -1007,6 +1024,7 @@ func main() {
 		streamerDiscordID = strings.TrimSpace(req.ID)
 		idOut := streamerDiscordID
 		authMu.Unlock()
+		dbSaveSetting("streamer_discord_id", idOut)
 		log.Printf("Streamer Discord ID set to: %s", idOut)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "streamerDiscordId": idOut})
@@ -1050,7 +1068,8 @@ func main() {
 				return
 			}
 		}
-		lastStreamerGrant[id] = time.Now()
+		grantNow := time.Now()
+		lastStreamerGrant[id] = grantNow
 		v.Coins += req.Delta
 		if v.Coins < 0 {
 			v.Coins = 0
@@ -1063,6 +1082,7 @@ func main() {
 			Coins:     v.Coins,
 		}
 		authMu.Unlock()
+		dbSaveViewerGrant(updated.ID, updated.Name, updated.AvatarURL, updated.Coins, grantNow)
 		log.Printf("Streamer adjusted coins for %s (%s) by %+d -> %d", updated.Name, updated.ID, req.Delta, updated.Coins)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "viewer": updated})
@@ -1124,6 +1144,7 @@ func main() {
 		}
 
 		if v != nil {
+			var toSave []BalanceRecord
 			authMu.Lock()
 			if v.Coins < cost {
 				have := v.Coins
@@ -1133,6 +1154,7 @@ func main() {
 			}
 			v.Coins -= cost
 			v.Modified = true
+			toSave = append(toSave, BalanceRecord{ID: v.ID, Name: v.Name, AvatarURL: v.AvatarURL, Coins: v.Coins})
 			if streamerDiscordID != "" && v.ID != streamerDiscordID {
 				sv, ok := viewers[streamerDiscordID]
 				if !ok {
@@ -1141,9 +1163,11 @@ func main() {
 				}
 				sv.Coins += cost
 				sv.Modified = true
+				toSave = append(toSave, BalanceRecord{ID: sv.ID, Name: sv.Name, AvatarURL: sv.AvatarURL, Coins: sv.Coins})
 				log.Printf("Credited +%d BTC to streamer (%s) from %s", cost, streamerDiscordID, v.Name)
 			}
 			authMu.Unlock()
+			dbSaveViewersBatch(toSave)
 		}
 
 		clientIP := r.Header.Get("X-Forwarded-For")
@@ -1377,7 +1401,9 @@ func main() {
 			prediction.NoPool += req.Amount
 		}
 		coinsLeft := v.Coins
+		snapID, snapName, snapAvatar := v.ID, v.Name, v.AvatarURL
 		authMu.Unlock()
+		dbSaveViewer(snapID, snapName, snapAvatar, coinsLeft)
 
 		sideLabel := "на ДА"
 		if req.Side == "no" {
@@ -1520,7 +1546,14 @@ func main() {
 		}
 		statusOut := prediction.Status
 		winnerOut := prediction.Winner
+		var toSave []BalanceRecord
+		for uid := range prediction.Bets {
+			if v, ok := viewers[uid]; ok {
+				toSave = append(toSave, BalanceRecord{ID: v.ID, Name: v.Name, AvatarURL: v.AvatarURL, Coins: v.Coins})
+			}
+		}
 		authMu.Unlock()
+		dbSaveViewersBatch(toSave)
 		log.Printf("Prediction resolved: status=%s winner=%s pool=%d", statusOut, winnerOut, totalPool)
 		broker.Publish(DonateEvent{Type: "prediction", ID: prediction.ID})
 		w.Header().Set("Content-Type", "application/json")
@@ -1564,7 +1597,9 @@ func main() {
 		v.Modified = true
 		coinsLeft := v.Coins
 		vName := v.Name
+		snapID, snapAvatar := v.ID, v.AvatarURL
 		authMu.Unlock()
+		dbSaveViewer(snapID, vName, snapAvatar, coinsLeft)
 
 		if sec.Payout >= 100 {
 			broker.Publish(DonateEvent{
