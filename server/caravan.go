@@ -908,17 +908,19 @@ func registerCaravanRoutes(mux *http.ServeMux) {
 			return
 		}
 
-		nextRarity := "mythical"
+		nextRarity := srcCat.Rarity
 		switch srcCat.Rarity {
 		case "rare":
-			nextRarity = "mythical"
+			if cryptoRandInt(100) < 35 { // 35% Rare -> Mythical
+				nextRarity = "mythical"
+			}
 		case "mythical":
-			nextRarity = "immortal"
-		case "immortal":
-			if cryptoRandInt(100) < 25 { // 25% chance to forge Immortal -> Arcana
-				nextRarity = "arcana"
-			} else {
+			if cryptoRandInt(100) < 20 { // 20% Mythical -> Immortal
 				nextRarity = "immortal"
+			}
+		case "immortal":
+			if cryptoRandInt(100) < 10 { // 10% Immortal -> Arcana
+				nextRarity = "arcana"
 			}
 		}
 		pool := catalogByRarity(nextRarity)
