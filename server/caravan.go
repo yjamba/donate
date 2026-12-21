@@ -656,13 +656,13 @@ func cryptoRandInt(n int) int {
 	return int(v.Int64())
 }
 
-// Hard drop rates (sum = 1000):
-// 0.5% Arcana   (5 / 1000)
-// 7.5% Immortal (75 / 1000)
-// 14.0% Mythical (140 / 1000)
-// 22.0% Rare     (220 / 1000)
-// 26.0% Uncommon (260 / 1000)
-// 30.0% Common   (300 / 1000)
+// Hard drop rates (sum = 2000):
+// 0.15% Arcana   (3 / 2000)   -> ~0.45% per 3-slot reroll (~1 in 222 rerolls)
+// 3.50% Immortal (70 / 2000)  -> ~10.1% per 3-slot reroll
+// 10.00% Mythical (200 / 2000)
+// 20.00% Rare     (400 / 2000)
+// 30.00% Uncommon (600 / 2000)
+// 36.35% Common   (727 / 2000)
 func rollDistinctShelf(exclude map[string]bool) []string {
 	used := make(map[string]bool)
 	for k, v := range exclude {
@@ -670,18 +670,18 @@ func rollDistinctShelf(exclude map[string]bool) []string {
 	}
 	shelf := make([]string, 0, 3)
 	for len(shelf) < 3 {
-		roll := cryptoRandInt(1000)
+		roll := cryptoRandInt(2000)
 		targetRarity := "common"
 		switch {
-		case roll < 5:
+		case roll < 3:
 			targetRarity = "arcana"
-		case roll < 80:
+		case roll < 73:
 			targetRarity = "immortal"
-		case roll < 220:
+		case roll < 273:
 			targetRarity = "mythical"
-		case roll < 440:
+		case roll < 673:
 			targetRarity = "rare"
-		case roll < 700:
+		case roll < 1273:
 			targetRarity = "uncommon"
 		default:
 			targetRarity = "common"
