@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	caravanBagCostBTC     int64 = 500
-	caravanBagCandyCount  int   = 5
-	caravanPaidRerollBTC  int64 = 150
+	caravanBagCostBTC     int64 = 800
+	caravanBagCandyCount  int   = 4
+	caravanPaidRerollBTC  int64 = 250
 	caravanMaxFreeRerolls int   = 10
+	marketFeePercent      int64 = 10
 )
 
 var candyOrder = []string{"lime", "swirl", "berry", "mint", "choco"}
@@ -34,10 +35,10 @@ type CaravanItem struct {
 }
 
 type CandyRecipe struct {
-	From     string `json:"from"`
-	FromAmt  int    `json:"fn"`
-	To       string `json:"to"`
-	ToAmt    int    `json:"tn"`
+	From    string `json:"from"`
+	FromAmt int    `json:"fn"`
+	To      string `json:"to"`
+	ToAmt   int    `json:"tn"`
 }
 
 type CaravanState struct {
@@ -57,88 +58,119 @@ type InventoryItem struct {
 	IsSet     bool   `json:"isSet"`
 	Img       string `json:"img"`
 	CreatedAt int64  `json:"createdAt"`
+	OnMarket  bool   `json:"onMarket"`
+	MarketID  int64  `json:"marketId,omitempty"`
+	MarketBTC int64  `json:"marketPrice,omitempty"`
 }
 
+type CollectionStats struct {
+	MythicalCount int   `json:"mythical"`
+	ImmortalCount int   `json:"immortal"`
+	ArcanaCount   int   `json:"arcana"`
+	BonusBTC      int64 `json:"bonusBtc"`
+	MiningReward  int64 `json:"miningReward"`
+}
+
+type MarketListing struct {
+	ID              int64  `json:"id"`
+	InventoryItemID int64  `json:"uid"`
+	SellerID        string `json:"sellerId"`
+	SellerName      string `json:"sellerName"`
+	ItemID          string `json:"itemId"`
+	Name            string `json:"name"`
+	Slot            string `json:"slot"`
+	Rarity          string `json:"rarity"`
+	Img             string `json:"img"`
+	PriceBTC        int64  `json:"priceBtc"`
+	IsMine          bool   `json:"isMine"`
+}
+
+// Hard Economy Catalog:
+// Bag = 800 BTC for 4 candies (~200 BTC/candy).
+// Rare: 5-7 candies (sell 140-160 BTC)
+// Mythical: 9-12 candies (sell 260-320 BTC)
+// Immortal: 15-19 candies (sell 500-650 BTC)
+// Arcana: 26-30 candies, 0.5% roll chance (sell 1400-1550 BTC)
 var caravanCatalog = []CaravanItem{
 	{
-		ID: "jug_arcana", Name: "Bladeform Legacy", Slot: "ARCANA", Rarity: "arcana", SellPrice: 950, IsSet: true,
+		ID: "jug_arcana", Name: "Bladeform Legacy", Slot: "ARCANA", Rarity: "arcana", SellPrice: 1500, IsSet: true,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/5/5c/Cosmetic_icon_Bladeform_Legacy.png",
-		Cost: map[string]int{"lime": 4, "swirl": 5, "berry": 4, "mint": 4, "choco": 3},
+		Cost: map[string]int{"lime": 6, "swirl": 6, "berry": 6, "mint": 5, "choco": 5},
 	},
 	{
-		ID: "cm_arcana", Name: "Frost Avalanche", Slot: "ARCANA", Rarity: "arcana", SellPrice: 920, IsSet: true,
+		ID: "cm_arcana", Name: "Frost Avalanche", Slot: "ARCANA", Rarity: "arcana", SellPrice: 1450, IsSet: true,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/2/2f/Cosmetic_icon_Frost_Avalanche.png",
-		Cost: map[string]int{"lime": 3, "swirl": 4, "berry": 5, "mint": 5, "choco": 3},
+		Cost: map[string]int{"lime": 5, "swirl": 5, "berry": 7, "mint": 6, "choco": 4},
 	},
 	{
-		ID: "pudge_arcana", Name: "Feast of Abscession", Slot: "ARCANA", Rarity: "arcana", SellPrice: 950, IsSet: true,
+		ID: "pudge_arcana", Name: "Feast of Abscession", Slot: "ARCANA", Rarity: "arcana", SellPrice: 1500, IsSet: true,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/c/c9/Cosmetic_icon_Feast_of_Abscession.png",
-		Cost: map[string]int{"lime": 3, "swirl": 5, "berry": 3, "mint": 4, "choco": 5},
+		Cost: map[string]int{"lime": 4, "swirl": 7, "berry": 5, "mint": 5, "choco": 7},
 	},
 	{
-		ID: "pa_arcana", Name: "Manifold Paradox", Slot: "ARCANA", Rarity: "arcana", SellPrice: 980, IsSet: true,
+		ID: "pa_arcana", Name: "Manifold Paradox", Slot: "ARCANA", Rarity: "arcana", SellPrice: 1550, IsSet: true,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/0/0c/Cosmetic_icon_Manifold_Paradox.png",
-		Cost: map[string]int{"lime": 4, "swirl": 4, "berry": 5, "mint": 4, "choco": 3},
+		Cost: map[string]int{"lime": 6, "swirl": 5, "berry": 7, "mint": 6, "choco": 5},
 	},
 	{
-		ID: "cult_aktok", Name: "Cult of Aktok", Slot: "ГОЛОВА", Rarity: "immortal", SellPrice: 450, IsSet: false,
+		ID: "cult_aktok", Name: "Cult of Aktok", Slot: "ГОЛОВА", Rarity: "immortal", SellPrice: 560, IsSet: false,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/2/28/Cosmetic_icon_Cult_of_Aktok.png",
-		Cost: map[string]int{"lime": 3, "swirl": 2, "berry": 2, "mint": 2},
+		Cost: map[string]int{"lime": 5, "swirl": 4, "berry": 4, "mint": 3},
 	},
 	{
-		ID: "dark_artistry", Name: "Dark Artistry Cape", Slot: "СПИНА", Rarity: "immortal", SellPrice: 520, IsSet: false,
+		ID: "dark_artistry", Name: "Dark Artistry Cape", Slot: "СПИНА", Rarity: "immortal", SellPrice: 640, IsSet: false,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/1/1b/Cosmetic_icon_Dark_Artistry_Cape.png",
-		Cost: map[string]int{"berry": 4, "mint": 3, "choco": 3},
+		Cost: map[string]int{"berry": 6, "mint": 5, "choco": 6},
 	},
 	{
-		ID: "ripper_reel", Name: "Ripper’s Reel", Slot: "ОРУЖИЕ", Rarity: "immortal", SellPrice: 420, IsSet: false,
+		ID: "ripper_reel", Name: "Ripper’s Reel", Slot: "ОРУЖИЕ", Rarity: "immortal", SellPrice: 540, IsSet: false,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/2/28/Cosmetic_icon_Ripper%27s_Reel.png",
-		Cost: map[string]int{"swirl": 4, "choco": 3, "lime": 2},
+		Cost: map[string]int{"swirl": 6, "choco": 5, "lime": 4},
 	},
 	{
-		ID: "gimlek", Name: "Gimlek Decanter", Slot: "ОРУЖИЕ", Rarity: "immortal", SellPrice: 400, IsSet: false,
+		ID: "gimlek", Name: "Gimlek Decanter", Slot: "ОРУЖИЕ", Rarity: "immortal", SellPrice: 520, IsSet: false,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/b/b8/Cosmetic_icon_Gimlek_Decanter.png",
-		Cost: map[string]int{"swirl": 3, "choco": 3, "berry": 2},
+		Cost: map[string]int{"swirl": 5, "choco": 5, "berry": 5},
 	},
 	{
-		ID: "orb_deliv", Name: "Orb of Deliverance", Slot: "ОРУЖИЕ", Rarity: "immortal", SellPrice: 380, IsSet: false,
+		ID: "orb_deliv", Name: "Orb of Deliverance", Slot: "ОРУЖИЕ", Rarity: "immortal", SellPrice: 500, IsSet: false,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/b/bf/Cosmetic_icon_Orb_of_Deliverance.png",
-		Cost: map[string]int{"berry": 3, "mint": 3, "lime": 2},
+		Cost: map[string]int{"berry": 5, "mint": 5, "lime": 5},
 	},
 	{
-		ID: "adoring_wingfall", Name: "Adoring Wingfall", Slot: "СПИНА", Rarity: "immortal", SellPrice: 400, IsSet: false,
+		ID: "adoring_wingfall", Name: "Adoring Wingfall", Slot: "СПИНА", Rarity: "immortal", SellPrice: 520, IsSet: false,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/a/a4/Cosmetic_icon_Adoring_Wingfall.png",
-		Cost: map[string]int{"lime": 3, "mint": 3, "swirl": 2},
+		Cost: map[string]int{"lime": 5, "mint": 5, "swirl": 5},
 	},
 	{
-		ID: "paragon_rebuke", Name: "Paragon’s Rebuke", Slot: "ОРУЖИЕ", Rarity: "immortal", SellPrice: 380, IsSet: false,
+		ID: "paragon_rebuke", Name: "Paragon’s Rebuke", Slot: "ОРУЖИЕ", Rarity: "immortal", SellPrice: 500, IsSet: false,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/8/8d/Cosmetic_icon_Paragon%27s_Rebuke.png",
-		Cost: map[string]int{"swirl": 3, "lime": 2, "choco": 3},
+		Cost: map[string]int{"swirl": 5, "lime": 5, "choco": 5},
 	},
 	{
-		ID: "winds_conq", Name: "Winds of Conquest", Slot: "КОМПЛЕКТ", Rarity: "mythical", SellPrice: 320, IsSet: true,
+		ID: "winds_conq", Name: "Winds of Conquest", Slot: "КОМПЛЕКТ", Rarity: "mythical", SellPrice: 310, IsSet: true,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/5/59/Cosmetic_icon_Winds_of_Conquest.png",
-		Cost: map[string]int{"lime": 2, "swirl": 3, "berry": 2},
+		Cost: map[string]int{"lime": 4, "swirl": 4, "berry": 3},
 	},
 	{
-		ID: "bristle_ann", Name: "Mega-Kills: Bristleback", Slot: "ДИКТОР", Rarity: "mythical", SellPrice: 300, IsSet: false,
+		ID: "bristle_ann", Name: "Mega-Kills: Bristleback", Slot: "ДИКТОР", Rarity: "mythical", SellPrice: 280, IsSet: false,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/9/9d/Cosmetic_icon_Mega-Kills_Bristleback.png",
-		Cost: map[string]int{"swirl": 2, "berry": 2, "choco": 2},
+		Cost: map[string]int{"swirl": 3, "berry": 3, "choco": 4},
 	},
 	{
-		ID: "pa_taunt", Name: "Насмешка: Deadly Grace", Slot: "НАСМЕШКА", Rarity: "mythical", SellPrice: 280, IsSet: false,
+		ID: "pa_taunt", Name: "Насмешка: Deadly Grace", Slot: "НАСМЕШКА", Rarity: "mythical", SellPrice: 260, IsSet: false,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/6/64/Cosmetic_icon_Taunt_Deadly_Grace.png",
-		Cost: map[string]int{"berry": 3, "choco": 3},
+		Cost: map[string]int{"berry": 4, "choco": 5},
 	},
 	{
-		ID: "wings_paladin", Name: "Wings of the Paladin Set", Slot: "КОМПЛЕКТ", Rarity: "rare", SellPrice: 220, IsSet: true,
+		ID: "wings_paladin", Name: "Wings of the Paladin Set", Slot: "КОМПЛЕКТ", Rarity: "rare", SellPrice: 150, IsSet: true,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/1/1e/Cosmetic_icon_Wings_of_the_Paladin_Set.png",
-		Cost: map[string]int{"lime": 2, "swirl": 2},
+		Cost: map[string]int{"lime": 3, "swirl": 3},
 	},
 	{
-		ID: "glare_tyrant", Name: "Glare of the Tyrant", Slot: "РУКИ", Rarity: "rare", SellPrice: 210, IsSet: false,
+		ID: "glare_tyrant", Name: "Glare of the Tyrant", Slot: "РУКИ", Rarity: "rare", SellPrice: 140, IsSet: false,
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/f/f4/Cosmetic_icon_Glare_of_the_Tyrant.png",
-		Cost: map[string]int{"mint": 2, "choco": 2},
+		Cost: map[string]int{"mint": 3, "choco": 2},
 	},
 }
 
@@ -146,7 +178,9 @@ var (
 	caravanMu    sync.Mutex
 	caravanMem   = make(map[string]*CaravanState)
 	inventoryMem = make(map[string][]InventoryItem)
+	marketMem    = make([]MarketListing, 0)
 	invNextUID   int64 = 1
+	mktNextID    int64 = 1
 )
 
 func catalogByID(id string) (CaravanItem, bool) {
@@ -156,6 +190,16 @@ func catalogByID(id string) (CaravanItem, bool) {
 		}
 	}
 	return CaravanItem{}, false
+}
+
+func catalogByRarity(rarity string) []CaravanItem {
+	out := make([]CaravanItem, 0)
+	for _, it := range caravanCatalog {
+		if it.Rarity == rarity {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 func cryptoRandInt(n int) int {
@@ -169,27 +213,31 @@ func cryptoRandInt(n int) int {
 	return int(v.Int64())
 }
 
+// Hard drop rates:
+// 0.5% Arcana (5 / 1000)
+// 7.5% Immortal (75 / 1000)
+// 24.0% Mythical (240 / 1000)
+// 68.0% Rare (680 / 1000)
 func rollDistinctShelf(exclude map[string]bool) []string {
-	arcanas := make([]CaravanItem, 0)
-	regular := make([]CaravanItem, 0)
-	for _, it := range caravanCatalog {
-		if it.Rarity == "arcana" {
-			arcanas = append(arcanas, it)
-		} else {
-			regular = append(regular, it)
-		}
-	}
 	used := make(map[string]bool)
 	for k, v := range exclude {
 		used[k] = v
 	}
 	shelf := make([]string, 0, 3)
 	for len(shelf) < 3 {
-		isArcana := cryptoRandInt(100) < 3 // ~3% per slot
-		pool := regular
-		if isArcana && len(arcanas) > 0 {
-			pool = arcanas
+		roll := cryptoRandInt(1000)
+		targetRarity := "rare"
+		switch {
+		case roll < 5:
+			targetRarity = "arcana"
+		case roll < 80:
+			targetRarity = "immortal"
+		case roll < 320:
+			targetRarity = "mythical"
+		default:
+			targetRarity = "rare"
 		}
+		pool := catalogByRarity(targetRarity)
 		candidates := make([]CaravanItem, 0, len(pool))
 		for _, it := range pool {
 			if !used[it.ID] {
@@ -197,7 +245,14 @@ func rollDistinctShelf(exclude map[string]bool) []string {
 			}
 		}
 		if len(candidates) == 0 {
-			candidates = regular
+			for _, it := range caravanCatalog {
+				if it.Rarity != "arcana" && !used[it.ID] {
+					candidates = append(candidates, it)
+				}
+			}
+		}
+		if len(candidates) == 0 {
+			candidates = caravanCatalog
 		}
 		picked := candidates[cryptoRandInt(len(candidates))]
 		used[picked.ID] = true
@@ -218,7 +273,7 @@ func defaultRecipes() []CandyRecipe {
 func newDefaultCaravanState() *CaravanState {
 	return &CaravanState{
 		Rerolls: caravanMaxFreeRerolls,
-		Candies: map[string]int{"lime": 2, "swirl": 2, "berry": 2, "mint": 2, "choco": 2},
+		Candies: map[string]int{"lime": 1, "swirl": 1, "berry": 1, "mint": 1, "choco": 1},
 		Shelf:   rollDistinctShelf(nil),
 		Recipes: defaultRecipes(),
 	}
@@ -301,15 +356,27 @@ func loadInventoryForViewer(viewerID string) []InventoryItem {
 		}
 		out := make([]InventoryItem, len(list))
 		copy(out, list)
+		for i := range out {
+			for _, m := range marketMem {
+				if m.InventoryItemID == out[i].ID {
+					out[i].OnMarket = true
+					out[i].MarketID = m.ID
+					out[i].MarketBTC = m.PriceBTC
+					break
+				}
+			}
+		}
 		return out
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	rows, err := dbPool.QueryContext(ctx, `
-		SELECT id, item_id, item_name, rarity, sell_price, EXTRACT(EPOCH FROM created_at)::BIGINT
-		FROM inventory_items
-		WHERE viewer_id = $1
-		ORDER BY id DESC
+		SELECT i.id, i.item_id, i.item_name, i.rarity, i.sell_price, EXTRACT(EPOCH FROM i.created_at)::BIGINT,
+		       COALESCE(m.id, 0), COALESCE(m.price_btc, 0)
+		FROM inventory_items i
+		LEFT JOIN market_listings m ON m.inventory_item_id = i.id
+		WHERE i.viewer_id = $1
+		ORDER BY i.id DESC
 	`, viewerID)
 	if err != nil {
 		log.Printf("⚠️ Neon loadInventoryForViewer(%s) error: %v", viewerID, err)
@@ -318,9 +385,9 @@ func loadInventoryForViewer(viewerID string) []InventoryItem {
 	defer rows.Close()
 	out := make([]InventoryItem, 0)
 	for rows.Next() {
-		var dbID, sellPrice, createdAt int64
+		var dbID, sellPrice, createdAt, mktID, mktPrice int64
 		var itemID, itemName, rarity string
-		if err := rows.Scan(&dbID, &itemID, &itemName, &rarity, &sellPrice, &createdAt); err != nil {
+		if err := rows.Scan(&dbID, &itemID, &itemName, &rarity, &sellPrice, &createdAt, &mktID, &mktPrice); err != nil {
 			continue
 		}
 		cat, ok := catalogByID(itemID)
@@ -348,9 +415,38 @@ func loadInventoryForViewer(viewerID string) []InventoryItem {
 			IsSet:     isSet,
 			Img:       img,
 			CreatedAt: createdAt,
+			OnMarket:  mktID > 0,
+			MarketID:  mktID,
+			MarketBTC: mktPrice,
 		})
 	}
 	return out
+}
+
+func getCollectionStatsForViewer(viewerID string) CollectionStats {
+	items := loadInventoryForViewer(viewerID)
+	var st CollectionStats
+	for _, it := range items {
+		switch it.Rarity {
+		case "mythical":
+			st.MythicalCount++
+		case "immortal":
+			st.ImmortalCount++
+		case "arcana":
+			st.ArcanaCount++
+		}
+	}
+	if st.MythicalCount >= 10 {
+		st.BonusBTC += 5
+	}
+	if st.ImmortalCount >= 5 {
+		st.BonusBTC += 10
+	}
+	if st.ArcanaCount >= 3 {
+		st.BonusBTC += 20
+	}
+	st.MiningReward = 50 + st.BonusBTC
+	return st
 }
 
 func grantVictoryCaravanBonus() {
@@ -366,19 +462,16 @@ func grantVictoryCaravanBonus() {
 	for _, id := range ids {
 		st := getOrCreateCaravanState(id)
 		if st.Rerolls < caravanMaxFreeRerolls {
-			st.Rerolls += 2
-			if st.Rerolls > caravanMaxFreeRerolls {
-				st.Rerolls = caravanMaxFreeRerolls
-			}
+			st.Rerolls += 1
 		}
-		for i := 0; i < 3; i++ {
+		for i := 0; i < 2; i++ {
 			c := candyOrder[cryptoRandInt(len(candyOrder))]
 			st.Candies[c]++
 		}
 		saveCaravanStateDB(id, st)
 	}
 	if len(ids) > 0 {
-		log.Printf("🍬 Начислен бонус Каравана (+2 реролла, +3 конфеты) %d зрителям за победу!", len(ids))
+		log.Printf("🍬 Начислен бонус Каравана (+1 реролл, +2 конфеты) %d зрителям за победу!", len(ids))
 	}
 }
 
@@ -703,11 +796,12 @@ func registerCaravanRoutes(mux *http.ServeMux) {
 
 		caravanMu.Lock()
 		items := loadInventoryForViewer(uid)
+		stats := getCollectionStatsForViewer(uid)
 		caravanMu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "coins": coins})
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "coins": coins, "collection": stats})
 	})
 
 	mux.HandleFunc("/api/inventory/sell", func(w http.ResponseWriter, r *http.Request) {
@@ -739,12 +833,13 @@ func registerCaravanRoutes(mux *http.ServeMux) {
 			err := dbPool.QueryRowContext(ctx, `
 				DELETE FROM inventory_items
 				WHERE id = $1 AND viewer_id = $2
+				  AND NOT EXISTS (SELECT 1 FROM market_listings m WHERE m.inventory_item_id = $1)
 				RETURNING sell_price
 			`, req.UID, uid).Scan(&sellPrice)
 			cancel()
 			if err == sql.ErrNoRows {
 				caravanMu.Unlock()
-				http.Error(w, "Предмет уже продан или не найден", http.StatusNotFound)
+				http.Error(w, "Предмет не найден или выставлен на торговую площадку", http.StatusBadRequest)
 				return
 			}
 			if err != nil {
@@ -753,6 +848,13 @@ func registerCaravanRoutes(mux *http.ServeMux) {
 				return
 			}
 		} else {
+			for _, m := range marketMem {
+				if m.InventoryItemID == req.UID {
+					caravanMu.Unlock()
+					http.Error(w, "Сначала сними предмет с торговой площадки", http.StatusBadRequest)
+					return
+				}
+			}
 			list := inventoryMem[uid]
 			foundIdx := -1
 			for i, it := range list {
@@ -780,5 +882,507 @@ func registerCaravanRoutes(mux *http.ServeMux) {
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "soldPrice": sellPrice, "coins": coins})
+	})
+
+	// Reforge 3 identical items -> 1 higher rarity item
+	mux.HandleFunc("/api/inventory/reforge", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		v := getSessionViewer(r)
+		if v == nil {
+			http.Error(w, "Нужно войти через Discord", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			ItemID string `json:"itemId"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ItemID == "" {
+			http.Error(w, "Invalid itemId", http.StatusBadRequest)
+			return
+		}
+		srcCat, ok := catalogByID(req.ItemID)
+		if !ok || srcCat.Rarity == "arcana" {
+			http.Error(w, "Аркану нельзя перековать", http.StatusBadRequest)
+			return
+		}
+
+		nextRarity := "mythical"
+		switch srcCat.Rarity {
+		case "rare":
+			nextRarity = "mythical"
+		case "mythical":
+			nextRarity = "immortal"
+		case "immortal":
+			if cryptoRandInt(100) < 25 { // 25% chance to forge Immortal -> Arcana
+				nextRarity = "arcana"
+			} else {
+				nextRarity = "immortal"
+			}
+		}
+		pool := catalogByRarity(nextRarity)
+		candidates := make([]CaravanItem, 0, len(pool))
+		for _, it := range pool {
+			if it.ID != srcCat.ID {
+				candidates = append(candidates, it)
+			}
+		}
+		if len(candidates) == 0 {
+			candidates = pool
+		}
+		reward := candidates[cryptoRandInt(len(candidates))]
+
+		authMu.Lock()
+		uid := v.ID
+		authMu.Unlock()
+
+		caravanMu.Lock()
+		if dbPool != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			tx, err := dbPool.BeginTx(ctx, nil)
+			if err != nil {
+				caravanMu.Unlock()
+				http.Error(w, "DB error", http.StatusInternalServerError)
+				return
+			}
+			rows, err := tx.QueryContext(ctx, `
+				SELECT i.id FROM inventory_items i
+				WHERE i.viewer_id = $1 AND i.item_id = $2
+				  AND NOT EXISTS (SELECT 1 FROM market_listings m WHERE m.inventory_item_id = i.id)
+				ORDER BY i.id ASC
+				LIMIT 3
+				FOR UPDATE
+			`, uid, req.ItemID)
+			if err != nil {
+				_ = tx.Rollback()
+				caravanMu.Unlock()
+				http.Error(w, "DB error", http.StatusInternalServerError)
+				return
+			}
+			ids := make([]int64, 0, 3)
+			for rows.Next() {
+				var id int64
+				if rows.Scan(&id) == nil {
+					ids = append(ids, id)
+				}
+			}
+			rows.Close()
+			if len(ids) < 3 {
+				_ = tx.Rollback()
+				caravanMu.Unlock()
+				http.Error(w, "Нужно минимум 3 одинаковых предмета (не на рынке)", http.StatusBadRequest)
+				return
+			}
+			for _, delID := range ids {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM inventory_items WHERE id = $1`, delID); err != nil {
+					_ = tx.Rollback()
+					caravanMu.Unlock()
+					http.Error(w, "DB error", http.StatusInternalServerError)
+					return
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO inventory_items (viewer_id, item_id, item_name, rarity, chest_id, sell_price)
+				VALUES ($1, $2, $3, $4, 'reforge', $5)
+			`, uid, reward.ID, reward.Name, reward.Rarity, reward.SellPrice); err != nil {
+				_ = tx.Rollback()
+				caravanMu.Unlock()
+				http.Error(w, "DB error", http.StatusInternalServerError)
+				return
+			}
+			if err := tx.Commit(); err != nil {
+				caravanMu.Unlock()
+				http.Error(w, "DB commit error", http.StatusInternalServerError)
+				return
+			}
+		} else {
+			list := inventoryMem[uid]
+			onMkt := map[int64]bool{}
+			for _, m := range marketMem {
+				onMkt[m.InventoryItemID] = true
+			}
+			delIndices := make([]int, 0, 3)
+			for i, it := range list {
+				if it.ItemID == req.ItemID && !onMkt[it.ID] {
+					delIndices = append(delIndices, i)
+					if len(delIndices) == 3 {
+						break
+					}
+				}
+			}
+			if len(delIndices) < 3 {
+				caravanMu.Unlock()
+				http.Error(w, "Нужно минимум 3 одинаковых предмета (не на рынке)", http.StatusBadRequest)
+				return
+			}
+			delSet := map[int]bool{delIndices[0]: true, delIndices[1]: true, delIndices[2]: true}
+			nextList := make([]InventoryItem, 0, len(list)-2)
+			for i, it := range list {
+				if !delSet[i] {
+					nextList = append(nextList, it)
+				}
+			}
+			newID := invNextUID
+			invNextUID++
+			inventoryMem[uid] = append([]InventoryItem{{
+				ID:        newID,
+				ItemID:    reward.ID,
+				Name:      reward.Name,
+				Slot:      reward.Slot,
+				Rarity:    reward.Rarity,
+				SellPrice: reward.SellPrice,
+				IsSet:     reward.IsSet,
+				Img:       reward.Img,
+				CreatedAt: time.Now().Unix(),
+			}}, nextList...)
+		}
+		items := loadInventoryForViewer(uid)
+		stats := getCollectionStatsForViewer(uid)
+		caravanMu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "reward": reward, "items": items, "collection": stats})
+	})
+
+	// P2P Market
+	mux.HandleFunc("/api/market", func(w http.ResponseWriter, r *http.Request) {
+		v := getSessionViewer(r)
+		uid := ""
+		if v != nil {
+			uid = v.ID
+		}
+		caravanMu.Lock()
+		listings := make([]MarketListing, 0)
+		if dbPool != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			rows, err := dbPool.QueryContext(ctx, `
+				SELECT id, inventory_item_id, seller_id, seller_name, item_id, price_btc
+				FROM market_listings
+				ORDER BY created_at DESC
+				LIMIT 100
+			`)
+			if err == nil {
+				for rows.Next() {
+					var ml MarketListing
+					if rows.Scan(&ml.ID, &ml.InventoryItemID, &ml.SellerID, &ml.SellerName, &ml.ItemID, &ml.PriceBTC) == nil {
+						if cat, ok := catalogByID(ml.ItemID); ok {
+							ml.Name = cat.Name
+							ml.Slot = cat.Slot
+							ml.Rarity = cat.Rarity
+							ml.Img = cat.Img
+						}
+						ml.IsMine = (uid != "" && ml.SellerID == uid)
+						listings = append(listings, ml)
+					}
+				}
+				rows.Close()
+			}
+			cancel()
+		} else {
+			for _, m := range marketMem {
+				cp := m
+				cp.IsMine = (uid != "" && cp.SellerID == uid)
+				listings = append(listings, cp)
+			}
+		}
+		caravanMu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{"listings": listings, "feePercent": marketFeePercent})
+	})
+
+	mux.HandleFunc("/api/market/list", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		v := getSessionViewer(r)
+		if v == nil {
+			http.Error(w, "Нужно войти через Discord", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			UID      int64 `json:"uid"`
+			PriceBTC int64 `json:"priceBtc"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.UID <= 0 || req.PriceBTC < 50 || req.PriceBTC > 100000 {
+			http.Error(w, "Укажи цену от 50 до 100 000 ₿", http.StatusBadRequest)
+			return
+		}
+		authMu.Lock()
+		uid, uname := v.ID, v.Name
+		authMu.Unlock()
+
+		caravanMu.Lock()
+		if dbPool != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			var itemID string
+			err := dbPool.QueryRowContext(ctx, `SELECT item_id FROM inventory_items WHERE id = $1 AND viewer_id = $2`, req.UID, uid).Scan(&itemID)
+			if err != nil {
+				cancel()
+				caravanMu.Unlock()
+				http.Error(w, "Предмет не найден", http.StatusNotFound)
+				return
+			}
+			_, err = dbPool.ExecContext(ctx, `
+				INSERT INTO market_listings (inventory_item_id, seller_id, seller_name, item_id, price_btc)
+				VALUES ($1, $2, $3, $4, $5)
+			`, req.UID, uid, uname, itemID, req.PriceBTC)
+			cancel()
+			if err != nil {
+				caravanMu.Unlock()
+				http.Error(w, "Предмет уже выставлен на продажу", http.StatusBadRequest)
+				return
+			}
+		} else {
+			var found *InventoryItem
+			for i := range inventoryMem[uid] {
+				if inventoryMem[uid][i].ID == req.UID {
+					found = &inventoryMem[uid][i]
+					break
+				}
+			}
+			if found == nil {
+				caravanMu.Unlock()
+				http.Error(w, "Предмет не найден", http.StatusNotFound)
+				return
+			}
+			for _, m := range marketMem {
+				if m.InventoryItemID == req.UID {
+					caravanMu.Unlock()
+					http.Error(w, "Предмет уже выставлен на продажу", http.StatusBadRequest)
+					return
+				}
+			}
+			id := mktNextID
+			mktNextID++
+			marketMem = append([]MarketListing{{
+				ID:              id,
+				InventoryItemID: req.UID,
+				SellerID:        uid,
+				SellerName:      uname,
+				ItemID:          found.ItemID,
+				Name:            found.Name,
+				Slot:            found.Slot,
+				Rarity:          found.Rarity,
+				Img:             found.Img,
+				PriceBTC:        req.PriceBTC,
+			}}, marketMem...)
+		}
+		caravanMu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/api/market/cancel", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		v := getSessionViewer(r)
+		if v == nil {
+			http.Error(w, "Нужно войти через Discord", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			ListingID int64 `json:"listingId"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ListingID <= 0 {
+			http.Error(w, "Invalid listingId", http.StatusBadRequest)
+			return
+		}
+		authMu.Lock()
+		uid := v.ID
+		authMu.Unlock()
+
+		caravanMu.Lock()
+		if dbPool != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			res, err := dbPool.ExecContext(ctx, `DELETE FROM market_listings WHERE id = $1 AND seller_id = $2`, req.ListingID, uid)
+			cancel()
+			if err != nil {
+				caravanMu.Unlock()
+				http.Error(w, "DB error", http.StatusInternalServerError)
+				return
+			}
+			n, _ := res.RowsAffected()
+			if n == 0 {
+				caravanMu.Unlock()
+				http.Error(w, "Лот не найден", http.StatusNotFound)
+				return
+			}
+		} else {
+			idx := -1
+			for i, m := range marketMem {
+				if m.ID == req.ListingID && m.SellerID == uid {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				caravanMu.Unlock()
+				http.Error(w, "Лот не найден", http.StatusNotFound)
+				return
+			}
+			marketMem = append(marketMem[:idx], marketMem[idx+1:]...)
+		}
+		caravanMu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/api/market/buy", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		v := getSessionViewer(r)
+		if v == nil {
+			http.Error(w, "Нужно войти через Discord", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			ListingID int64 `json:"listingId"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ListingID <= 0 {
+			http.Error(w, "Invalid listingId", http.StatusBadRequest)
+			return
+		}
+		authMu.Lock()
+		buyerID, buyerName, buyerAv := v.ID, v.Name, v.AvatarURL
+		authMu.Unlock()
+
+		caravanMu.Lock()
+		var sellerID string
+		var invItemID, priceBTC int64
+		if dbPool != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			tx, err := dbPool.BeginTx(ctx, nil)
+			if err != nil {
+				caravanMu.Unlock()
+				http.Error(w, "DB error", http.StatusInternalServerError)
+				return
+			}
+			err = tx.QueryRowContext(ctx, `
+				SELECT inventory_item_id, seller_id, price_btc
+				FROM market_listings
+				WHERE id = $1
+				FOR UPDATE
+			`, req.ListingID).Scan(&invItemID, &sellerID, &priceBTC)
+			if err != nil {
+				_ = tx.Rollback()
+				caravanMu.Unlock()
+				http.Error(w, "Лот уже куплен или снят с продажи", http.StatusNotFound)
+				return
+			}
+			if sellerID == buyerID {
+				_ = tx.Rollback()
+				caravanMu.Unlock()
+				http.Error(w, "Нельзя купить свой собственный лот", http.StatusBadRequest)
+				return
+			}
+			authMu.Lock()
+			if v.Coins < priceBTC {
+				have := v.Coins
+				authMu.Unlock()
+				_ = tx.Rollback()
+				caravanMu.Unlock()
+				http.Error(w, fmt.Sprintf("Не хватает биткоинов! Нужно %d ₿, у тебя %d ₿", priceBTC, have), http.StatusPaymentRequired)
+				return
+			}
+			authMu.Unlock()
+
+			if _, err := tx.ExecContext(ctx, `DELETE FROM market_listings WHERE id = $1`, req.ListingID); err != nil {
+				_ = tx.Rollback()
+				caravanMu.Unlock()
+				http.Error(w, "DB error", http.StatusInternalServerError)
+				return
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE inventory_items SET viewer_id = $1 WHERE id = $2`, buyerID, invItemID); err != nil {
+				_ = tx.Rollback()
+				caravanMu.Unlock()
+				http.Error(w, "DB error", http.StatusInternalServerError)
+				return
+			}
+			if err := tx.Commit(); err != nil {
+				caravanMu.Unlock()
+				http.Error(w, "DB commit error", http.StatusInternalServerError)
+				return
+			}
+		} else {
+			idx := -1
+			for i, m := range marketMem {
+				if m.ID == req.ListingID {
+					idx = i
+					invItemID = m.InventoryItemID
+					sellerID = m.SellerID
+					priceBTC = m.PriceBTC
+					break
+				}
+			}
+			if idx < 0 {
+				caravanMu.Unlock()
+				http.Error(w, "Лот уже куплен или снят", http.StatusNotFound)
+				return
+			}
+			if sellerID == buyerID {
+				caravanMu.Unlock()
+				http.Error(w, "Нельзя купить свой лот", http.StatusBadRequest)
+				return
+			}
+			authMu.Lock()
+			if v.Coins < priceBTC {
+				have := v.Coins
+				authMu.Unlock()
+				caravanMu.Unlock()
+				http.Error(w, fmt.Sprintf("Не хватает биткоинов! Нужно %d ₿, у тебя %d ₿", priceBTC, have), http.StatusPaymentRequired)
+				return
+			}
+			authMu.Unlock()
+
+			marketMem = append(marketMem[:idx], marketMem[idx+1:]...)
+			sList := inventoryMem[sellerID]
+			for i, it := range sList {
+				if it.ID == invItemID {
+					inventoryMem[sellerID] = append(sList[:i], sList[i+1:]...)
+					inventoryMem[buyerID] = append([]InventoryItem{it}, inventoryMem[buyerID]...)
+					break
+				}
+			}
+		}
+		caravanMu.Unlock()
+
+		sellerGain := priceBTC - (priceBTC*marketFeePercent)/100
+		var buyerCoins, sellerCoins int64
+		var sellerName, sellerAv string
+		var hasSeller bool
+
+		authMu.Lock()
+		v.Coins -= priceBTC
+		v.Modified = true
+		buyerCoins = v.Coins
+		if sv, ok := viewers[sellerID]; ok {
+			sv.Coins += sellerGain
+			sv.Modified = true
+			sellerCoins = sv.Coins
+			sellerName = sv.Name
+			sellerAv = sv.AvatarURL
+			hasSeller = true
+		}
+		authMu.Unlock()
+
+		dbSaveViewer(buyerID, buyerName, buyerAv, buyerCoins)
+		if hasSeller {
+			dbSaveViewer(sellerID, sellerName, sellerAv, sellerCoins)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "coins": buyerCoins, "sellerGain": sellerGain})
 	})
 }

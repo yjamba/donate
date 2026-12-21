@@ -69,6 +69,16 @@ func initDB() {
 		recipes_json TEXT NOT NULL DEFAULT '[]',
 		updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 	);
+	CREATE TABLE IF NOT EXISTS market_listings (
+		id BIGSERIAL PRIMARY KEY,
+		inventory_item_id BIGINT NOT NULL UNIQUE REFERENCES inventory_items(id) ON DELETE CASCADE,
+		seller_id TEXT NOT NULL REFERENCES viewers(id) ON DELETE CASCADE,
+		seller_name TEXT NOT NULL DEFAULT '',
+		item_id TEXT NOT NULL,
+		price_btc BIGINT NOT NULL,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+	);
+	CREATE INDEX IF NOT EXISTS idx_market_created ON market_listings(created_at DESC);
 	`
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		log.Printf("⚠️ Ошибка создания таблиц Neon PostgreSQL: %v", err)

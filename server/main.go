@@ -687,6 +687,9 @@ func main() {
 		authMu.Lock()
 		snap := *v
 		authMu.Unlock()
+		caravanMu.Lock()
+		colStats := getCollectionStatsForViewer(snap.ID)
+		caravanMu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"discordEnabled": discordEnabled(),
 			"loggedIn":       true,
@@ -698,6 +701,7 @@ func main() {
 				"coins":           snap.Coins,
 				"watchSec":        snap.WatchSec,
 				"nextRewardInSec": 300 - snap.WatchSec,
+				"miningReward":    colStats.MiningReward,
 			},
 		})
 	})
@@ -716,6 +720,14 @@ func main() {
 		now := time.Now()
 		rewarded := false
 
+		caravanMu.Lock()
+		colStats := getCollectionStatsForViewer(v.ID)
+		caravanMu.Unlock()
+		miningReward := colStats.MiningReward
+		if miningReward < 50 {
+			miningReward = 50
+		}
+
 		authMu.Lock()
 		if live {
 			if !v.LastHeartbeat.IsZero() {
@@ -727,7 +739,7 @@ func main() {
 					v.WatchSec += dt
 					for v.WatchSec >= 300 {
 						v.WatchSec -= 300
-						v.Coins += 50
+						v.Coins += miningReward
 						v.Modified = true
 						rewarded = true
 					}
@@ -752,6 +764,7 @@ func main() {
 			"watchSec":        watchSec,
 			"nextRewardInSec": 300 - watchSec,
 			"rewarded":        rewarded,
+			"miningReward":    miningReward,
 		})
 	})
 
@@ -1861,8 +1874,9 @@ const sendPageHTML = `<!DOCTYPE html>
       <div class="d2-subtabs">
         <button type="button" class="d2-subtab active" id="subTabCaravan" onclick="switchArmorySub('caravan')">🍬 Конфетный караван</button>
         <button type="button" class="d2-subtab" id="subTabItems" onclick="switchArmorySub('items')">📦 Все предметы</button>
+        <button type="button" class="d2-subtab" id="subTabMarket" onclick="switchArmorySub('market')">🏪 Торговая площадка</button>
       </div>
-      <span class="d2-badge-demo" id="armorySummaryBadge">🎁 Победа в Доте: +2 реролла и +3 конфеты</span>
+      <span class="d2-badge-demo" id="armorySummaryBadge">🎁 Победа в Доте: +1 реролл и +2 конфеты</span>
     </div>
 
     <div id="armoryCaravanView">
@@ -1902,6 +1916,10 @@ const sendPageHTML = `<!DOCTYPE html>
     </div>
 
     <div id="armoryItemsView" style="display:none;">
+      <div id="collectionBanner" style="background:#11151d;border:1px solid #28303e;border-radius:8px;padding:10px 12px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;">
+        <div id="collectionStatsText" style="color:#cbd5e1;">Бонус коллекции к майнингу: загрузка...</div>
+        <div id="reforgeBar" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+      </div>
       <div class="d2-armory-controls">
         <div class="d2-armory-checks">
           <label><input type="checkbox" id="chkDupes" onchange="renderArmoryGrid()"> Только дубликаты</label>
@@ -1919,6 +1937,17 @@ const sendPageHTML = `<!DOCTYPE html>
         </div>
       </div>
       <div class="d2-grid" id="armoryGrid"></div>
+    </div>
+
+    <div id="armoryMarketView" style="display:none;">
+      <div class="d2-armory-controls">
+        <div style="font-size:12px;color:#cbd5e1;">🏪 Торговая площадка игроков (комиссия рынка: <b>10%</b>)</div>
+        <div class="d2-armory-sort">
+          <input type="text" id="marketSearch" placeholder="Найти лот..." oninput="renderMarketGrid()">
+          <button type="button" class="d2-btn-metal" style="width:auto;padding:6px 12px;" onclick="loadMarket()">🔄 Обновить</button>
+        </div>
+      </div>
+      <div class="d2-grid" id="marketGrid"></div>
     </div>
   </div>
   </div>
@@ -1999,13 +2028,14 @@ function switchTab(m, el) {
 
 let lastStreamLive = false;
 let nextRewardSec = 300;
+let myMiningReward = 50;
 
 function formatTimer(sec, live) {
   if (!live) return '🔴 Стрим оффлайн (майнинг на паузе)';
   const sTot = Math.max(0, sec);
   const m = Math.floor(sTot / 60);
   const s = sTot % 60;
-  return '🟢 Через ' + m + ':' + String(s).padStart(2, '0') + ' вы намайните 50 ₿';
+  return '🟢 Через ' + m + ':' + String(s).padStart(2, '0') + ' вы намайните ' + myMiningReward + ' ₿';
 }
 
 setInterval(() => {
@@ -2054,6 +2084,7 @@ async function loadMe() {
     if (!nameTouched) document.getElementById('name').value = d.user.name;
     if (d.user.avatarUrl) document.getElementById('uAvatar').src = d.user.avatarUrl;
     applyStreamLiveUI(d.streamLive, d.user.coins);
+    if (d.user.miningReward) myMiningReward = d.user.miningReward;
     nextRewardSec = d.user.nextRewardInSec || 0;
     document.getElementById('uTimer').textContent = formatTimer(nextRewardSec, lastStreamLive);
     updateDonateBtn();
@@ -2068,6 +2099,7 @@ setInterval(async () => {
     const d = await r.json();
     const wasLive = lastStreamLive;
     applyStreamLiveUI(d.streamLive, d.coins);
+    if (d.miningReward) myMiningReward = d.miningReward;
     nextRewardSec = d.nextRewardInSec || 0;
     document.getElementById('uTimer').textContent = formatTimer(nextRewardSec, lastStreamLive);
     if (!wasLive && lastStreamLive) loadPrediction();
@@ -2561,9 +2593,12 @@ function initArmory() {
 function switchArmorySub(sub) {
   document.getElementById('subTabCaravan').classList.toggle('active', sub === 'caravan');
   document.getElementById('subTabItems').classList.toggle('active', sub === 'items');
+  document.getElementById('subTabMarket').classList.toggle('active', sub === 'market');
   document.getElementById('armoryCaravanView').style.display = sub === 'caravan' ? 'block' : 'none';
   document.getElementById('armoryItemsView').style.display = sub === 'items' ? 'block' : 'none';
+  document.getElementById('armoryMarketView').style.display = sub === 'market' ? 'block' : 'none';
   if (sub === 'items') loadInventory();
+  if (sub === 'market') loadMarket();
 }
 
 async function loadCaravanState() {
@@ -2772,6 +2807,47 @@ async function claimCaravanSlot(idx) {
   }
 }
 
+let collectionStats = { mythical: 0, immortal: 0, arcana: 0, bonusBtc: 0, miningReward: 50 };
+let marketListings = [];
+
+function renderCollectionBanner() {
+  const txt = document.getElementById('collectionStatsText');
+  if (txt) {
+    const m = collectionStats.mythical || 0;
+    const im = collectionStats.immortal || 0;
+    const ar = collectionStats.arcana || 0;
+    const rew = collectionStats.miningReward || 50;
+    myMiningReward = rew;
+    txt.innerHTML =
+      '⚡ Майнинг: <b style="color:#ffd166;">' + rew + ' ₿ / 5 мин</b> &nbsp;|&nbsp; ' +
+      '<span style="color:' + (m >= 10 ? '#4ade80' : '#c084fc') + ';">Mythical: ' + m + '/10 (+5 ₿)</span> · ' +
+      '<span style="color:' + (im >= 5 ? '#4ade80' : '#fbbf24') + ';">Immortal: ' + im + '/5 (+10 ₿)</span> · ' +
+      '<span style="color:' + (ar >= 3 ? '#4ade80' : '#ade55c') + ';">Arcana: ' + ar + '/3 (+20 ₿)</span>';
+  }
+  const refBar = document.getElementById('reforgeBar');
+  if (!refBar) return;
+  refBar.innerHTML = '';
+  const freeCounts = {};
+  const sampleName = {};
+  inventoryList.forEach(it => {
+    if (!it.onMarket && it.rarity !== 'arcana') {
+      freeCounts[it.id] = (freeCounts[it.id] || 0) + 1;
+      sampleName[it.id] = it.name;
+    }
+  });
+  Object.keys(freeCounts).forEach(id => {
+    if (freeCounts[id] >= 3) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'd2-sell-btn';
+      btn.style.padding = '5px 10px';
+      btn.textContent = '♻️ Перековать 3× ' + sampleName[id];
+      btn.onclick = () => reforgeItem(id);
+      refBar.appendChild(btn);
+    }
+  });
+}
+
 async function loadInventory() {
   const grid = document.getElementById('armoryGrid');
   if (grid) grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:#7b8494;padding:24px;">Загрузка Арсенала...</div>';
@@ -2780,7 +2856,9 @@ async function loadInventory() {
     if (!r.ok) throw new Error(await r.text());
     const d = await r.json();
     inventoryList = d.items || [];
+    if (d.collection) collectionStats = d.collection;
     updateViewerCoinsUI(d.coins);
+    renderCollectionBanner();
     renderArmoryGrid();
   } catch (e) {
     if (grid) grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:#f87171;padding:24px;">❌ ' + e.message + '</div>';
@@ -2821,12 +2899,15 @@ function renderArmoryGrid() {
   list.forEach(it => {
     const card = document.createElement('div');
     card.className = 'd2-item-card';
+    const footHTML = it.onMarket
+      ? ('<span style="color:#38bdf8;">На рынке: ' + it.marketPrice + ' ₿</span><button type="button" class="d2-sell-btn" onclick="cancelMarketListing(' + it.marketId + ', true)">Снять</button>')
+      : ('<button type="button" class="d2-sell-btn" onclick="sellInventoryItem(' + it.uid + ')">+' + it.price + ' ₿</button><button type="button" class="d2-sell-btn" style="color:#38bdf8;" onclick="listItemOnMarket(' + it.uid + ', ' + it.price + ')">На рынок</button>');
     card.innerHTML =
       '<div class="d2-price-tag">🏷️ ' + it.price + ' ₿</div>' +
       '<img class="d2-item-thumb" loading="lazy" src="' + it.img + '" alt="">' +
       '<div class="d2-item-body">' +
-        '<div><div class="d2-item-title">' + it.name + '</div><div class="d2-item-slot">' + it.slot + '</div></div>' +
-        '<div class="d2-item-foot"><span>ЕСТЬ У ВАС</span><button type="button" class="d2-sell-btn" onclick="sellInventoryItem(' + it.uid + ')">+' + it.price + ' ₿</button></div>' +
+        '<div><div class="d2-item-title">' + it.name + '</div><div class="d2-item-slot">' + it.slot + ' · ' + it.rarity.toUpperCase() + '</div></div>' +
+        '<div class="d2-item-foot">' + footHTML + '</div>' +
       '</div>' +
       '<div class="d2-rarity-bar r-' + it.rarity + '"></div>';
     grid.appendChild(card);
@@ -2842,9 +2923,122 @@ async function sellInventoryItem(uid) {
     });
     if (!r.ok) throw new Error(await r.text());
     const d = await r.json();
-    inventoryList = inventoryList.filter(x => x.uid !== uid);
     updateViewerCoinsUI(d.coins);
+    loadInventory();
+  } catch (e) {
+    alert('❌ ' + e.message);
+  }
+}
+
+async function reforgeItem(itemId) {
+  try {
+    const r = await fetch('/api/inventory/reforge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ itemId: itemId })
+    });
+    if (!r.ok) throw new Error(await r.text());
+    const d = await r.json();
+    inventoryList = d.items || [];
+    if (d.collection) collectionStats = d.collection;
+    renderCollectionBanner();
     renderArmoryGrid();
+    alert('♻️ Перековка успешна! Получен: ' + d.reward.name + ' (' + d.reward.rarity.toUpperCase() + ')');
+  } catch (e) {
+    alert('❌ ' + e.message);
+  }
+}
+
+async function listItemOnMarket(uid, basePrice) {
+  const raw = prompt('За сколько ₿ выставить предмет на торговую площадку? (от 50 до 100000 ₿, комиссия 10%)', String(Math.max(100, basePrice * 2)));
+  if (!raw) return;
+  const priceBtc = parseInt(raw.trim(), 10);
+  if (isNaN(priceBtc) || priceBtc < 50 || priceBtc > 100000) {
+    alert('Укажи цену от 50 до 100 000 ₿');
+    return;
+  }
+  try {
+    const r = await fetch('/api/market/list', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uid: uid, priceBtc: priceBtc })
+    });
+    if (!r.ok) throw new Error(await r.text());
+    loadInventory();
+  } catch (e) {
+    alert('❌ ' + e.message);
+  }
+}
+
+async function loadMarket() {
+  const grid = document.getElementById('marketGrid');
+  if (grid) grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:#7b8494;padding:24px;">Загрузка лотов...</div>';
+  try {
+    const r = await fetch('/api/market', { cache: 'no-store' });
+    if (!r.ok) throw new Error(await r.text());
+    const d = await r.json();
+    marketListings = d.listings || [];
+    renderMarketGrid();
+  } catch (e) {
+    if (grid) grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:#f87171;padding:24px;">❌ ' + e.message + '</div>';
+  }
+}
+
+function renderMarketGrid() {
+  const grid = document.getElementById('marketGrid');
+  if (!grid) return;
+  const q = (document.getElementById('marketSearch').value || '').trim().toLowerCase();
+  const list = marketListings.filter(m => !q || m.name.toLowerCase().includes(q) || m.sellerName.toLowerCase().includes(q));
+  grid.innerHTML = '';
+  if (!list.length) {
+    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:#7b8494;padding:24px;">Пока никто не выставил предметы на продажу.</div>';
+    return;
+  }
+  list.forEach(m => {
+    const card = document.createElement('div');
+    card.className = 'd2-item-card';
+    const act = m.isMine
+      ? ('<button type="button" class="d2-sell-btn" onclick="cancelMarketListing(' + m.id + ', false)">Снять</button>')
+      : ('<button type="button" class="d2-sell-btn" style="color:#4ade80;" onclick="buyMarketListing(' + m.id + ')">Купить ' + m.priceBtc + ' ₿</button>');
+    card.innerHTML =
+      '<div class="d2-price-tag">💰 ' + m.priceBtc + ' ₿</div>' +
+      '<img class="d2-item-thumb" loading="lazy" src="' + m.img + '" alt="">' +
+      '<div class="d2-item-body">' +
+        '<div><div class="d2-item-title">' + m.name + '</div><div class="d2-item-slot">От: ' + (m.sellerName || 'Игрок') + '</div></div>' +
+        '<div class="d2-item-foot"><span>' + m.rarity.toUpperCase() + '</span>' + act + '</div>' +
+      '</div>' +
+      '<div class="d2-rarity-bar r-' + m.rarity + '"></div>';
+    grid.appendChild(card);
+  });
+}
+
+async function buyMarketListing(listingId) {
+  try {
+    const r = await fetch('/api/market/buy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ listingId: listingId })
+    });
+    if (!r.ok) throw new Error(await r.text());
+    const d = await r.json();
+    updateViewerCoinsUI(d.coins);
+    loadMarket();
+    alert('✅ Предмет куплен и добавлен в твой Арсенал!');
+  } catch (e) {
+    alert('❌ ' + e.message);
+  }
+}
+
+async function cancelMarketListing(listingId, fromInv) {
+  try {
+    const r = await fetch('/api/market/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ listingId: listingId })
+    });
+    if (!r.ok) throw new Error(await r.text());
+    if (fromInv) loadInventory();
+    else loadMarket();
   } catch (e) {
     alert('❌ ' + e.message);
   }
