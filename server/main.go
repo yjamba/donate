@@ -264,28 +264,31 @@ type WheelSector struct {
 	Color     string `json:"color"`
 	Payout    int64  `json:"payout"`
 	SpinAgain bool   `json:"spinAgain,omitempty"`
+	Candies   int    `json:"candies,omitempty"`
+	Rerolls   int    `json:"rerolls,omitempty"`
+	Arcana    bool   `json:"arcana,omitempty"`
 	Weight    int    `json:"-"`
 }
 
-const wheelSpinCost int64 = 10
+const wheelSpinCost int64 = 100
 
 var wheelSectors = []WheelSector{
-	{Label: "ПУСТО", Color: "#1d3557", Payout: 0, Weight: 18},
-	{Label: "+5 ₿", Color: "#2b6cb0", Payout: 5, Weight: 18},
-	{Label: "+10 ₿", Color: "#1d7874", Payout: 10, Weight: 16},
-	{Label: "SPIN AGAIN", Color: "#13294b", Payout: 10, SpinAgain: true, Weight: 10},
-	{Label: "+15 ₿", Color: "#2b6cb0", Payout: 15, Weight: 12},
-	{Label: "+25 ₿", Color: "#6b21a8", Payout: 25, Weight: 8},
-	{Label: "ПУСТО", Color: "#1d3557", Payout: 0, Weight: 16},
-	{Label: "+40 ₿", Color: "#1d7874", Payout: 40, Weight: 6},
-	{Label: "+5 ₿", Color: "#2b6cb0", Payout: 5, Weight: 16},
-	{Label: "+100 ₿", Color: "#b7791f", Payout: 100, Weight: 3},
-	{Label: "ПУСТО", Color: "#1d3557", Payout: 0, Weight: 16},
-	{Label: "+10 ₿", Color: "#2b6cb0", Payout: 10, Weight: 14},
-	{Label: "+25 ₿", Color: "#6b21a8", Payout: 25, Weight: 7},
-	{Label: "SPIN AGAIN", Color: "#13294b", Payout: 10, SpinAgain: true, Weight: 8},
-	{Label: "+50 ₿", Color: "#1d7874", Payout: 50, Weight: 4},
-	{Label: "ARCANA 500₿", Color: "#d97706", Payout: 500, Weight: 1},
+	{Label: "ПУСТО", Color: "#1d3557", Payout: 0, Weight: 1500},
+	{Label: "+50 ₿", Color: "#2b6cb0", Payout: 50, Weight: 1100},
+	{Label: "+4 КОНФЕТЫ", Color: "#9d174d", Candies: 4, Weight: 150},
+	{Label: "SPIN AGAIN", Color: "#13294b", Payout: 100, SpinAgain: true, Weight: 600},
+	{Label: "+100 ₿", Color: "#1d7874", Payout: 100, Weight: 900},
+	{Label: "+1 РЕРОЛЛ", Color: "#0369a1", Rerolls: 1, Weight: 525},
+	{Label: "ПУСТО", Color: "#1d3557", Payout: 0, Weight: 1500},
+	{Label: "+1000 ₿", Color: "#7c3aed", Payout: 1000, Weight: 50},
+	{Label: "+50 ₿", Color: "#2b6cb0", Payout: 50, Weight: 1100},
+	{Label: "+5000 ₿", Color: "#ca8a04", Payout: 5000, Weight: 5},
+	{Label: "ПУСТО", Color: "#1d3557", Payout: 0, Weight: 1400},
+	{Label: "+4 КОНФЕТЫ", Color: "#9d174d", Candies: 4, Weight: 150},
+	{Label: "+150 ₿", Color: "#6b21a8", Payout: 150, Weight: 300},
+	{Label: "SPIN AGAIN", Color: "#13294b", Payout: 100, SpinAgain: true, Weight: 600},
+	{Label: "+5 РЕРОЛЛОВ", Color: "#0284c7", Rerolls: 5, Weight: 100},
+	{Label: "ARCANA", Color: "#d97706", Arcana: true, Weight: 20},
 }
 
 func pickWheelSector() int {
@@ -1617,7 +1620,19 @@ func main() {
 		authMu.Unlock()
 		dbSaveViewer(snapID, vName, snapAvatar, coinsLeft)
 
-		if sec.Payout >= 100 {
+		wonItemName := ""
+		if sec.Candies > 0 || sec.Rerolls > 0 || sec.Arcana {
+			wonItemName = grantWheelCaravanReward(snapID, sec.Candies, sec.Rerolls, sec.Arcana)
+		}
+
+		if sec.Arcana && wonItemName != "" {
+			broker.Publish(DonateEvent{
+				Type:    "chat",
+				ID:      randomHex(6),
+				Name:    "🎡 Колесо ЦМки",
+				Message: fmt.Sprintf("🌟 ДЖЕКПОТ! %s выбил Аркану «%s»!", vName, wonItemName),
+			})
+		} else if sec.Payout >= 150 || sec.Candies > 0 || sec.Rerolls >= 5 {
 			broker.Publish(DonateEvent{
 				Type:    "chat",
 				ID:      randomHex(6),
@@ -1631,6 +1646,10 @@ func main() {
 			"label":       sec.Label,
 			"payout":      sec.Payout,
 			"spinAgain":   sec.SpinAgain,
+			"candies":     sec.Candies,
+			"rerolls":     sec.Rerolls,
+			"arcana":      sec.Arcana,
+			"wonItem":     wonItemName,
 			"coins":       coinsLeft,
 		})
 	})
@@ -1876,7 +1895,7 @@ const sendPageHTML = `<!DOCTYPE html>
       <canvas id="snowCanvas" width="420" height="290"></canvas>
       <div class="wheel-gem"></div>
     </div>
-    <button type="button" id="spinBtn" onclick="spinWheel()" style="width:100%;padding:14px;border:none;border-radius:10px;font-size:16px;font-weight:700;background:linear-gradient(135deg,#38bdf8,#2563eb);color:#fff;cursor:pointer;">❄️ Крутить за 10 ₿</button>
+    <button type="button" id="spinBtn" onclick="spinWheel()" style="width:100%;padding:14px;border:none;border-radius:10px;font-size:16px;font-weight:700;background:linear-gradient(135deg,#38bdf8,#2563eb);color:#fff;cursor:pointer;">❄️ Крутить за 100 ₿</button>
     <div class="status" id="wheelStatus"></div>
   </div>
   <div id="armoryFields" style="display:none;">
@@ -2429,7 +2448,16 @@ async function spinWheel() {
         wheelSpinning = false;
         sBtn.disabled = false;
         document.getElementById('uCoins').textContent = d.coins;
-        if (d.spinAgain) {
+        if (d.arcana && d.wonItem) {
+          st.textContent = '🌟 ДЖЕКПОТ! Выпала реальная Аркана «' + d.wonItem + '» (уже в Арсенале)!';
+          st.style.color = '#ade55c';
+        } else if (d.candies > 0) {
+          st.textContent = '🍬 Выпало: +' + d.candies + ' случайные конфеты для Каравана!';
+          st.style.color = '#f472b6';
+        } else if (d.rerolls > 0) {
+          st.textContent = '🎲 Выпало: +' + d.rerolls + ' реролл для Конфетного каравана!';
+          st.style.color = '#38bdf8';
+        } else if (d.spinAgain) {
           st.textContent = '🔄 SPIN AGAIN! Возвращено ' + d.payout + ' ₿ — крути ещё!';
           st.style.color = '#38bdf8';
         } else if (d.payout > 0) {
@@ -2822,10 +2850,13 @@ async function claimCaravanSlot(idx) {
   }
 }
 
-let collectionStats = { mythical: 0, immortal: 0, arcana: 0, bonusBtc: 0, miningReward: 50 };
+let collectionStats = { common: 0, uncommon: 0, rare: 0, mythical: 0, immortal: 0, arcana: 0, bonusBtc: 0, miningReward: 50 };
 let marketListings = [];
 
 function renderCollectionBanner() {
+  const cm = collectionStats.common || 0;
+  const uc = collectionStats.uncommon || 0;
+  const rr = collectionStats.rare || 0;
   const m = collectionStats.mythical || 0;
   const im = collectionStats.immortal || 0;
   const ar = collectionStats.arcana || 0;
@@ -2833,9 +2864,12 @@ function renderCollectionBanner() {
   myMiningReward = rew;
   const summaryHTML =
     '⚡ Майнинг: <b style="color:#ffd166;">' + rew + ' ₿ / 5 мин</b> &nbsp;|&nbsp; ' +
-    '<span style="color:' + (m >= 10 ? '#4ade80' : '#c084fc') + ';">Mythical: ' + m + '/10 (+5 ₿)</span> · ' +
-    '<span style="color:' + (im >= 5 ? '#4ade80' : '#fbbf24') + ';">Immortal: ' + im + '/5 (+10 ₿)</span> · ' +
-    '<span style="color:' + (ar >= 3 ? '#4ade80' : '#ade55c') + ';">Arcana: ' + ar + '/3 (+20 ₿)</span>';
+    '<span style="color:' + (cm >= 10 ? '#4ade80' : '#b0c3d9') + ';">Common: ' + cm + '/10 (+5 ₿)</span> · ' +
+    '<span style="color:' + (uc >= 10 ? '#4ade80' : '#5e98d9') + ';">Uncommon: ' + uc + '/10 (+10 ₿)</span> · ' +
+    '<span style="color:' + (rr >= 10 ? '#4ade80' : '#60a5fa') + ';">Rare: ' + rr + '/10 (+15 ₿)</span> · ' +
+    '<span style="color:' + (m >= 10 ? '#4ade80' : '#c084fc') + ';">Mythical: ' + m + '/10 (+20 ₿)</span> · ' +
+    '<span style="color:' + (im >= 5 ? '#4ade80' : '#fbbf24') + ';">Immortal: ' + im + '/5 (+25 ₿)</span> · ' +
+    '<span style="color:' + (ar >= 3 ? '#4ade80' : '#ade55c') + ';">Arcana: ' + ar + '/3 (+35 ₿)</span>';
   const topBar = document.getElementById('topCollectionBar');
   if (topBar) {
     topBar.style.display = 'block';
@@ -3285,7 +3319,16 @@ async function spinWheel() {
         wheelSpinning = false;
         sBtn.disabled = false;
         document.getElementById('uCoins').textContent = d.coins;
-        if (d.spinAgain) {
+        if (d.arcana && d.wonItem) {
+          st.textContent = '🌟 ДЖЕКПОТ! Выпала реальная Аркана «' + d.wonItem + '» (уже в Арсенале)!';
+          st.style.color = '#ade55c';
+        } else if (d.candies > 0) {
+          st.textContent = '🍬 Выпало: +' + d.candies + ' случайные конфеты для Каравана!';
+          st.style.color = '#f472b6';
+        } else if (d.rerolls > 0) {
+          st.textContent = '🎲 Выпало: +' + d.rerolls + ' реролл для Конфетного каравана!';
+          st.style.color = '#38bdf8';
+        } else if (d.spinAgain) {
           st.textContent = '🔄 SPIN AGAIN! Возвращено ' + d.payout + ' ₿ — крути ещё!';
           st.style.color = '#38bdf8';
         } else if (d.payout > 0) {

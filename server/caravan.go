@@ -64,6 +64,9 @@ type InventoryItem struct {
 }
 
 type CollectionStats struct {
+	CommonCount   int   `json:"common"`
+	UncommonCount int   `json:"uncommon"`
+	RareCount     int   `json:"rare"`
 	MythicalCount int   `json:"mythical"`
 	ImmortalCount int   `json:"immortal"`
 	ArcanaCount   int   `json:"arcana"`
@@ -878,6 +881,12 @@ func getCollectionStatsForViewer(viewerID string) CollectionStats {
 	var st CollectionStats
 	for _, it := range items {
 		switch it.Rarity {
+		case "common":
+			st.CommonCount++
+		case "uncommon":
+			st.UncommonCount++
+		case "rare":
+			st.RareCount++
 		case "mythical":
 			st.MythicalCount++
 		case "immortal":
@@ -886,14 +895,23 @@ func getCollectionStatsForViewer(viewerID string) CollectionStats {
 			st.ArcanaCount++
 		}
 	}
-	if st.MythicalCount >= 10 {
+	if st.CommonCount >= 10 {
 		st.BonusBTC += 5
 	}
-	if st.ImmortalCount >= 5 {
+	if st.UncommonCount >= 10 {
 		st.BonusBTC += 10
 	}
-	if st.ArcanaCount >= 3 {
+	if st.RareCount >= 10 {
+		st.BonusBTC += 15
+	}
+	if st.MythicalCount >= 10 {
 		st.BonusBTC += 20
+	}
+	if st.ImmortalCount >= 5 {
+		st.BonusBTC += 25
+	}
+	if st.ArcanaCount >= 3 {
+		st.BonusBTC += 35
 	}
 	st.MiningReward = 50 + st.BonusBTC
 	return st
@@ -923,6 +941,55 @@ func grantVictoryCaravanBonus() {
 	if len(ids) > 0 {
 		log.Printf("🍬 Начислен бонус Каравана (+1 реролл, +2 конфеты) %d зрителям за победу!", len(ids))
 	}
+}
+
+func grantWheelCaravanReward(viewerID string, candies, rerolls int, grantArcana bool) string {
+	caravanMu.Lock()
+	defer caravanMu.Unlock()
+
+	if candies > 0 || rerolls > 0 {
+		st := getOrCreateCaravanState(viewerID)
+		for i := 0; i < candies; i++ {
+			ck := candyOrder[cryptoRandInt(len(candyOrder))]
+			st.Candies[ck]++
+		}
+		if rerolls > 0 && st.Rerolls < 20 {
+			st.Rerolls += rerolls
+		}
+		saveCaravanStateDB(viewerID, st)
+	}
+
+	if !grantArcana {
+		return ""
+	}
+	arcanas := catalogByRarity("arcana")
+	if len(arcanas) == 0 {
+		return ""
+	}
+	picked := arcanas[cryptoRandInt(len(arcanas))]
+	if dbPool != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		_, _ = dbPool.ExecContext(ctx, `
+			INSERT INTO inventory_items (viewer_id, item_id, item_name, rarity, chest_id, sell_price)
+			VALUES ($1, $2, $3, $4, 'wheel', $5)
+		`, viewerID, picked.ID, picked.Name, picked.Rarity, picked.SellPrice)
+		cancel()
+	} else {
+		newID := invNextUID
+		invNextUID++
+		inventoryMem[viewerID] = append([]InventoryItem{{
+			ID:        newID,
+			ItemID:    picked.ID,
+			Name:      picked.Name,
+			Slot:      picked.Slot,
+			Rarity:    picked.Rarity,
+			SellPrice: picked.SellPrice,
+			IsSet:     picked.IsSet,
+			Img:       picked.Img,
+			CreatedAt: time.Now().Unix(),
+		}}, inventoryMem[viewerID]...)
+	}
+	return picked.Name
 }
 
 func buildCaravanPayload(st *CaravanState, coins int64) map[string]any {
