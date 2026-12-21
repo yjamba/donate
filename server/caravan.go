@@ -172,6 +172,446 @@ var caravanCatalog = []CaravanItem{
 		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/f/f4/Cosmetic_icon_Glare_of_the_Tyrant.png",
 		Cost: map[string]int{"mint": 3, "choco": 2},
 	},
+	{
+		ID: "wuldastron", Name: "Wuldastron the Twin-Blade", Slot: "ОРУЖИЕ", Rarity: "rare", SellPrice: 165, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/6/63/Cosmetic_icon_Wuldastron_the_Twin-Blade_of_Giants.png",
+		Cost: map[string]int{"swirl": 3, "berry": 2, "choco": 1},
+	},
+	{
+		ID: "defender_ivory", Name: "Defender of the Ivory Isles", Slot: "МЕЧ", Rarity: "rare", SellPrice: 155, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/3/3a/Cosmetic_icon_Defender_of_the_Ivory_Isles.png",
+		Cost: map[string]int{"lime": 2, "mint": 3},
+	},
+	{
+		ID: "chronite_armor", Name: "Chronite Armor", Slot: "БРОНЯ", Rarity: "rare", SellPrice: 160, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/7/7d/Chronite_Armor.png",
+		Cost: map[string]int{"berry": 3, "mint": 2, "choco": 1},
+	},
+	{
+		ID: "ormr_dragon", Name: "Ormr the Lunar Dragon", Slot: "КУРЬЕР", Rarity: "mythical", SellPrice: 330, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/7/78/Cosmetic_icon_Ormr_the_Lunar_Dragon.png",
+		Cost: map[string]int{"berry": 4, "mint": 4, "lime": 2},
+	},
+	{
+		ID: "bessy_bat", Name: "Bessy the Batmeleon", Slot: "МАУНТ", Rarity: "mythical", SellPrice: 320, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/7/77/Cosmetic_icon_Bessy_the_Batmeleon.png",
+		Cost: map[string]int{"lime": 4, "swirl": 3, "choco": 3},
+	},
+	{
+		ID: "scythe_vyse", Name: "Scythe of Vyse", Slot: "ОРУЖИЕ", Rarity: "mythical", SellPrice: 340, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/5/54/Cosmetic_icon_Scythe_of_Vyse.png",
+		Cost: map[string]int{"mint": 4, "berry": 4, "swirl": 3},
+	},
+	{
+		ID: "exec_axe", Name: "Executioner’s Axe", Slot: "ОРУЖИЕ", Rarity: "uncommon", SellPrice: 95, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/a/ad/Cosmetic_icon_Executioner%27s_Axe.png",
+		Cost: map[string]int{"swirl": 2, "choco": 2},
+	},
+	{
+		ID: "bracer_purist", Name: "Bracer of the Purist", Slot: "РУКИ", Rarity: "uncommon", SellPrice: 90, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/2/29/Cosmetic_icon_Bracer_of_the_Purist_Champion.png",
+		Cost: map[string]int{"mint": 2, "lime": 2},
+	},
+	{
+		ID: "sword_militis", Name: "Sword of the Mono Militis", Slot: "МЕЧ", Rarity: "uncommon", SellPrice: 85, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/f/f7/Cosmetic_icon_Sword_of_the_Mono_Militis.png",
+		Cost: map[string]int{"berry": 2, "swirl": 1},
+	},
+	{
+		ID: "kimono_ebony", Name: "Kimono of the Ebony Tower", Slot: "СПИНА", Rarity: "uncommon", SellPrice: 105, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/0/03/Cosmetic_icon_Kimono_of_the_Ebony_Tower.png",
+		Cost: map[string]int{"choco": 2, "berry": 2},
+	},
+	{
+		ID: "frostiron_axe", Name: "Frostiron Raider Axe", Slot: "ОРУЖИЕ", Rarity: "uncommon", SellPrice: 100, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/9/9b/Cosmetic_icon_Frostiron_Raider_Axe.png",
+		Cost: map[string]int{"berry": 2, "mint": 2},
+	},
+	{
+		ID: "relic_blade", Name: "Relic Blade of Kuur", Slot: "МЕЧ", Rarity: "common", SellPrice: 60, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/a/a3/Cosmetic_icon_Relic_Blade_of_the_Kuur-Ishiminari.png",
+		Cost: map[string]int{"lime": 2, "mint": 1},
+	},
+	{
+		ID: "sven_revenge", Name: "Sven’s Revenge", Slot: "МЕЧ", Rarity: "common", SellPrice: 55, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/d/d8/Cosmetic_icon_Sven%27s_Revenge.png",
+		Cost: map[string]int{"berry": 2},
+	},
+	{
+		ID: "mask_freelancer", Name: "Mask of the Freelancer", Slot: "ГОЛОВА", Rarity: "common", SellPrice: 50, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/e/ec/Cosmetic_icon_Mask_of_the_Freelancer.png",
+		Cost: map[string]int{"choco": 2},
+	},
+	{
+		ID: "pillar_strength", Name: "Pillar of Strength", Slot: "ОРУЖИЕ", Rarity: "common", SellPrice: 65, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/c/ca/Cosmetic_icon_Pillar_of_Strength.png",
+		Cost: map[string]int{"swirl": 2, "choco": 1},
+	},
+	{
+		ID: "cape_cabal", Name: "Cape of Burning Cabal", Slot: "СПИНА", Rarity: "common", SellPrice: 60, IsSet: false,
+		Img:  "https://static.wikia.nocookie.net/dota2_gamepedia/images/e/e1/Cosmetic_icon_Cape_of_the_Burning_Cabal.png",
+		Cost: map[string]int{"berry": 1, "swirl": 1, "mint": 1},
+	},
+	{
+		ID: "demon_eater", Name: "Demon Eater", Slot: "ARCANA", Rarity: "arcana", SellPrice: 1565, IsSet: true,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/8/81/Cosmetic_icon_Demon_Eater.png",
+		Cost: map[string]int{"choco": 6, "berry": 5, "swirl": 6, "mint": 5, "lime": 5},
+	},
+	{
+		ID: "tempest_helm_of_the_thun", Name: "Tempest Helm of the Thundergod", Slot: "ARCANA", Rarity: "arcana", SellPrice: 1455, IsSet: true,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/3/3b/Cosmetic_icon_Tempest_Helm_of_the_Thundergod.png",
+		Cost: map[string]int{"swirl": 6, "choco": 6, "mint": 6, "lime": 6, "berry": 5},
+	},
+	{
+		ID: "swine_of_the_sunken_gall", Name: "Swine of the Sunken Galley", Slot: "ARCANA", Rarity: "arcana", SellPrice: 1480, IsSet: true,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/a/ad/Cosmetic_icon_Swine_of_the_Sunken_Galley.png",
+		Cost: map[string]int{"berry": 6, "lime": 6, "choco": 6, "swirl": 6, "mint": 5},
+	},
+	{
+		ID: "fiery_soul_of_the_slayer", Name: "Fiery Soul of the Slayer", Slot: "ARCANA", Rarity: "arcana", SellPrice: 1515, IsSet: true,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/7/77/Cosmetic_icon_Fiery_Soul_of_the_Slayer.png",
+		Cost: map[string]int{"berry": 6, "lime": 5, "choco": 6, "swirl": 6, "mint": 5},
+	},
+	{
+		ID: "fractal_horns_of_inner_a", Name: "Fractal Horns of Inner Abysm", Slot: "ARCANA", Rarity: "arcana", SellPrice: 1490, IsSet: true,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/a/a8/Cosmetic_icon_Fractal_Horns_of_Inner_Abysm.png",
+		Cost: map[string]int{"swirl": 6, "choco": 6, "mint": 6, "lime": 6, "berry": 5},
+	},
+	{
+		ID: "blades_of_voth_domosh", Name: "Blades of Voth Domosh", Slot: "ARCANA", Rarity: "arcana", SellPrice: 1530, IsSet: true,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/b/b1/Cosmetic_icon_Blades_of_Voth_Domosh.png",
+		Cost: map[string]int{"lime": 6, "mint": 5, "berry": 6, "choco": 5, "swirl": 5},
+	},
+	{
+		ID: "great_sage_s_reckoning", Name: "Great Sage's Reckoning", Slot: "ARCANA", Rarity: "arcana", SellPrice: 1535, IsSet: true,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/9/92/Cosmetic_icon_Great_Sage%27s_Reckoning.png",
+		Cost: map[string]int{"berry": 6, "lime": 5, "choco": 6, "swirl": 5, "mint": 5},
+	},
+	{
+		ID: "the_magus_cypher", Name: "The Magus Cypher", Slot: "ARCANA", Rarity: "arcana", SellPrice: 1475, IsSet: true,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/a/a9/Cosmetic_icon_The_Magus_Cypher.png",
+		Cost: map[string]int{"lime": 6, "mint": 5, "berry": 6, "choco": 6, "swirl": 5},
+	},
+	{
+		ID: "planetfall", Name: "Planetfall", Slot: "ARCANA", Rarity: "arcana", SellPrice: 1540, IsSet: true,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/3/3d/Cosmetic_icon_Planetfall.png",
+		Cost: map[string]int{"swirl": 6, "choco": 6, "mint": 6, "lime": 6, "berry": 5},
+	},
+	{
+		ID: "flockheart_s_gamble", Name: "Flockheart's Gamble", Slot: "ARCANA", Rarity: "arcana", SellPrice: 1505, IsSet: true,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/2/25/Cosmetic_icon_Flockheart%27s_Gamble.png",
+		Cost: map[string]int{"mint": 6, "swirl": 5, "lime": 6, "berry": 5, "choco": 5},
+	},
+	{
+		ID: "compass_of_the_rising_ga", Name: "Compass of the Rising Gale", Slot: "ARCANA", Rarity: "arcana", SellPrice: 1460, IsSet: true,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/b/b5/Cosmetic_icon_Compass_of_the_Rising_Gale.png",
+		Cost: map[string]int{"berry": 6, "lime": 6, "choco": 6, "swirl": 6, "mint": 5},
+	},
+	{
+		ID: "golden_basher_blades", Name: "Golden Basher Blades", Slot: "ОРУЖИЕ", Rarity: "immortal", SellPrice: 600, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/5/5e/Cosmetic_icon_Golden_Basher_Blades.png",
+		Cost: map[string]int{"lime": 4, "mint": 3, "berry": 4, "choco": 3, "swirl": 3},
+	},
+	{
+		ID: "world_chasm_artifact", Name: "World Chasm Artifact", Slot: "ПЛЕЧИ", Rarity: "immortal", SellPrice: 580, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/5/5a/Cosmetic_icon_World_Chasm_Artifact.png",
+		Cost: map[string]int{"swirl": 4, "choco": 3, "mint": 4, "lime": 3, "berry": 2},
+	},
+	{
+		ID: "shatterblast_crown", Name: "Shatterblast Crown", Slot: "ГОЛОВА", Rarity: "immortal", SellPrice: 565, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/6/62/Cosmetic_icon_Shatterblast_Crown.png",
+		Cost: map[string]int{"mint": 4, "swirl": 3, "lime": 3, "berry": 3, "choco": 2},
+	},
+	{
+		ID: "sea_rake_s_bridle", Name: "Sea Rake's Bridle", Slot: "ГОЛОВА", Rarity: "immortal", SellPrice: 620, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/2/29/Cosmetic_icon_Sea_Rake%27s_Bridle.png",
+		Cost: map[string]int{"mint": 4, "swirl": 3, "lime": 4, "berry": 3, "choco": 2},
+	},
+	{
+		ID: "mace_of_aeons", Name: "Mace of Aeons", Slot: "ОРУЖИЕ", Rarity: "immortal", SellPrice: 630, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/2/2b/Cosmetic_icon_Mace_of_Aeons.png",
+		Cost: map[string]int{"berry": 4, "lime": 3, "choco": 4, "swirl": 3, "mint": 3},
+	},
+	{
+		ID: "sullen_harvest", Name: "Sullen Harvest", Slot: "ОРУЖИЕ", Rarity: "immortal", SellPrice: 535, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/2/2e/Cosmetic_icon_Sullen_Harvest.png",
+		Cost: map[string]int{"berry": 4, "lime": 3, "choco": 3, "swirl": 3, "mint": 2},
+	},
+	{
+		ID: "vigil_triumph", Name: "Vigil Triumph", Slot: "МЕЧ", Rarity: "immortal", SellPrice: 520, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/a/aa/Cosmetic_icon_Vigil_Triumph.png",
+		Cost: map[string]int{"lime": 4, "mint": 3, "berry": 4, "choco": 3, "swirl": 3},
+	},
+	{
+		ID: "codicil_of_the_veiled_on", Name: "Codicil of the Veiled Ones", Slot: "ГОЛОВА", Rarity: "immortal", SellPrice: 565, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/4/41/Cosmetic_icon_Codicil_of_the_Veiled_Ones.png",
+		Cost: map[string]int{"lime": 4, "mint": 3, "berry": 4, "choco": 3, "swirl": 3},
+	},
+	{
+		ID: "masque_of_awaleb", Name: "Masque of Awaleb", Slot: "ГОЛОВА", Rarity: "immortal", SellPrice: 555, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/0/03/Cosmetic_icon_Masque_of_Awaleb.png",
+		Cost: map[string]int{"swirl": 4, "choco": 3, "mint": 4, "lime": 3, "berry": 2},
+	},
+	{
+		ID: "hydrakan_latch", Name: "Hydrakan Latch", Slot: "ОРУЖИЕ", Rarity: "immortal", SellPrice: 540, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/b/b5/Cosmetic_icon_Hydrakan_Latch.png",
+		Cost: map[string]int{"choco": 4, "berry": 3, "swirl": 3, "mint": 3, "lime": 2},
+	},
+	{
+		ID: "transversant_soul", Name: "Transversant Soul", Slot: "ПЛЕЧИ", Rarity: "immortal", SellPrice: 575, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/4/41/Cosmetic_icon_Transversant_Soul.png",
+		Cost: map[string]int{"swirl": 4, "choco": 3, "mint": 3, "lime": 3, "berry": 2},
+	},
+	{
+		ID: "bracers_of_aeons", Name: "Bracers of Aeons", Slot: "РУКИ", Rarity: "immortal", SellPrice: 510, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/d/d5/Cosmetic_icon_Bracers_of_Aeons.png",
+		Cost: map[string]int{"mint": 4, "swirl": 3, "lime": 4, "berry": 3, "choco": 3},
+	},
+	{
+		ID: "razzil_s_midas_knuckles", Name: "Razzil's Midas Knuckles", Slot: "РУКИ", Rarity: "immortal", SellPrice: 525, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/5/53/Cosmetic_icon_Razzil%27s_Midas_Knuckles.png",
+		Cost: map[string]int{"mint": 4, "swirl": 3, "lime": 4, "berry": 3, "choco": 3},
+	},
+	{
+		ID: "gravelmaw", Name: "Gravelmaw", Slot: "ОРУЖИЕ", Rarity: "immortal", SellPrice: 595, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/0/0d/Cosmetic_icon_Gravelmaw.png",
+		Cost: map[string]int{"swirl": 4, "choco": 3, "mint": 3, "lime": 3, "berry": 2},
+	},
+	{
+		ID: "kunkka_s_shadow_blade", Name: "Kunkka's Shadow Blade", Slot: "МЕЧ", Rarity: "mythical", SellPrice: 280, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/d/da/Cosmetic_icon_Kunkka%27s_Shadow_Blade.png",
+		Cost: map[string]int{"lime": 2, "mint": 2, "berry": 2, "choco": 2, "swirl": 1},
+	},
+	{
+		ID: "dragonclaw_hook", Name: "Dragonclaw Hook", Slot: "ХУК", Rarity: "immortal", SellPrice: 550, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/4/40/Cosmetic_icon_Dragonclaw_Hook.png",
+		Cost: map[string]int{"choco": 4, "berry": 3, "swirl": 4, "mint": 3, "lime": 2},
+	},
+	{
+		ID: "battlefury", Name: "Battlefury", Slot: "ОРУЖИЕ", Rarity: "mythical", SellPrice: 315, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/3/39/Cosmetic_icon_Battlefury.png",
+		Cost: map[string]int{"lime": 3, "mint": 2, "berry": 2, "choco": 2, "swirl": 2},
+	},
+	{
+		ID: "kantusa_the_script_sword", Name: "Kantusa the Script Sword", Slot: "МЕЧ", Rarity: "mythical", SellPrice: 325, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/9/99/Cosmetic_icon_Kantusa_the_Script_Sword.png",
+		Cost: map[string]int{"swirl": 3, "choco": 2, "mint": 2, "lime": 2, "berry": 2},
+	},
+	{
+		ID: "fireborn_odachi", Name: "Fireborn Odachi", Slot: "МЕЧ", Rarity: "mythical", SellPrice: 270, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/8/81/Cosmetic_icon_Fireborn_Odachi.png",
+		Cost: map[string]int{"mint": 2, "swirl": 2, "lime": 2, "berry": 2, "choco": 2},
+	},
+	{
+		ID: "corpsemaker", Name: "Corpsemaker", Slot: "ОРУЖИЕ", Rarity: "mythical", SellPrice: 260, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/0/0c/Cosmetic_icon_Corpsemaker.png",
+		Cost: map[string]int{"lime": 2, "mint": 2, "berry": 2, "choco": 2, "swirl": 1},
+	},
+	{
+		ID: "bloodstained_britches", Name: "Bloodstained Britches", Slot: "НОГИ", Rarity: "rare", SellPrice: 145, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/1/11/Cosmetic_icon_Bloodstained_Britches.png",
+		Cost: map[string]int{"berry": 2, "lime": 1, "choco": 1, "swirl": 1},
+	},
+	{
+		ID: "squiddles", Name: "Squiddles", Slot: "ОРУЖИЕ", Rarity: "mythical", SellPrice: 310, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/9/93/Cosmetic_icon_Squiddles.png",
+		Cost: map[string]int{"berry": 3, "lime": 2, "choco": 2, "swirl": 2, "mint": 2},
+	},
+	{
+		ID: "aether_wings", Name: "Aether-Wings", Slot: "СПИНА", Rarity: "mythical", SellPrice: 285, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/a/a4/Cosmetic_icon_Aether-Wings.png",
+		Cost: map[string]int{"swirl": 3, "choco": 2, "mint": 2, "lime": 2, "berry": 2},
+	},
+	{
+		ID: "flowering_treant", Name: "Flowering Treant", Slot: "ПРИЗЫВ", Rarity: "mythical", SellPrice: 335, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/d/d1/Cosmetic_icon_Flowering_Treant.png",
+		Cost: map[string]int{"choco": 3, "berry": 2, "swirl": 2, "mint": 2, "lime": 2},
+	},
+	{
+		ID: "form_of_the_onyx_grove", Name: "Form of the Onyx Grove", Slot: "ОБЛИК", Rarity: "mythical", SellPrice: 335, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/8/81/Cosmetic_icon_Form_of_the_Onyx_Grove.png",
+		Cost: map[string]int{"choco": 2, "berry": 2, "swirl": 2, "mint": 2, "lime": 2},
+	},
+	{
+		ID: "stumpy_nature_s_attendan", Name: "Stumpy - Nature's Attendant", Slot: "КУРЬЕР", Rarity: "mythical", SellPrice: 300, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/4/4b/Cosmetic_icon_Stumpy_-_Nature%27s_Attendant.png",
+		Cost: map[string]int{"swirl": 3, "choco": 2, "mint": 2, "lime": 2, "berry": 2},
+	},
+	{
+		ID: "speed_demon", Name: "Speed Demon", Slot: "КУРЬЕР", Rarity: "mythical", SellPrice: 265, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/7/77/Speed_Demon.png",
+		Cost: map[string]int{"berry": 3, "lime": 2, "choco": 2, "swirl": 2, "mint": 2},
+	},
+	{
+		ID: "skip_the_delivery_frog", Name: "Skip the Delivery Frog", Slot: "КУРЬЕР", Rarity: "mythical", SellPrice: 275, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/b/b4/Skip_the_Delivery_Frog.png",
+		Cost: map[string]int{"swirl": 2, "choco": 2, "mint": 2, "lime": 2, "berry": 2},
+	},
+	{
+		ID: "baby_roshan", Name: "Baby Roshan", Slot: "КУРЬЕР", Rarity: "mythical", SellPrice: 285, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/8/89/Cosmetic_icon_Baby_Roshan.png",
+		Cost: map[string]int{"mint": 2, "swirl": 2, "lime": 2, "berry": 2, "choco": 2},
+	},
+	{
+		ID: "nightmare_blade", Name: "Nightmare Blade", Slot: "ОРУЖИЕ", Rarity: "rare", SellPrice: 160, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/1/1b/Cosmetic_icon_Nightmare_Blade.png",
+		Cost: map[string]int{"lime": 2, "mint": 1, "berry": 2, "choco": 1},
+	},
+	{
+		ID: "ruling_sword", Name: "Ruling Sword", Slot: "МЕЧ", Rarity: "rare", SellPrice: 145, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/b/be/Cosmetic_icon_Ruling_Sword.png",
+		Cost: map[string]int{"swirl": 2, "choco": 1, "mint": 1, "lime": 1},
+	},
+	{
+		ID: "demon_claive", Name: "Demon Claive", Slot: "МЕЧ", Rarity: "rare", SellPrice: 165, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/d/d4/Cosmetic_icon_Demon_Claive.png",
+		Cost: map[string]int{"choco": 2, "berry": 1, "swirl": 2, "mint": 1},
+	},
+	{
+		ID: "shoulder_of_the_noble", Name: "Shoulder of the Noble", Slot: "ПЛЕЧИ", Rarity: "rare", SellPrice: 160, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/7/72/Cosmetic_icon_Shoulder_of_the_Noble.png",
+		Cost: map[string]int{"berry": 2, "lime": 1, "choco": 2, "swirl": 1},
+	},
+	{
+		ID: "mask_of_the_many_sighted", Name: "Mask of the Many-Sighted", Slot: "ГОЛОВА", Rarity: "rare", SellPrice: 160, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/e/ef/Cosmetic_icon_Mask_of_the_Many-Sighted.png",
+		Cost: map[string]int{"berry": 2, "lime": 1, "choco": 1, "swirl": 1},
+	},
+	{
+		ID: "visage_of_the_ivory_isle", Name: "Visage of the Ivory Isles", Slot: "ГОЛОВА", Rarity: "rare", SellPrice: 165, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/8/8d/Cosmetic_icon_Visage_of_the_Ivory_Isles.png",
+		Cost: map[string]int{"mint": 2, "swirl": 1, "lime": 1, "berry": 1},
+	},
+	{
+		ID: "spinal_slicer", Name: "Spinal Slicer", Slot: "МЕЧ", Rarity: "rare", SellPrice: 170, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/4/4f/Cosmetic_icon_Spinal_Slicer.png",
+		Cost: map[string]int{"lime": 2, "mint": 1, "berry": 1, "choco": 1},
+	},
+	{
+		ID: "ancient_mask_of_intimida", Name: "Ancient Mask of Intimidation", Slot: "ГОЛОВА", Rarity: "rare", SellPrice: 155, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/2/26/Cosmetic_icon_Ancient_Mask_of_Intimidation.png",
+		Cost: map[string]int{"swirl": 2, "choco": 1, "mint": 2, "lime": 1},
+	},
+	{
+		ID: "hammer_of_holy_words", Name: "Hammer of Holy Words", Slot: "МОЛОТ", Rarity: "rare", SellPrice: 150, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/7/72/Cosmetic_icon_Hammer_of_Holy_Words.png",
+		Cost: map[string]int{"choco": 2, "berry": 1, "swirl": 1, "mint": 1},
+	},
+	{
+		ID: "cuffs_of_oak_and_yew", Name: "Cuffs of Oak and Yew", Slot: "РУКИ", Rarity: "rare", SellPrice: 145, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/f/fd/Cosmetic_icon_Cuffs_of_Oak_and_Yew.png",
+		Cost: map[string]int{"berry": 2, "lime": 1, "choco": 1, "swirl": 1},
+	},
+	{
+		ID: "runed_ailettes", Name: "Runed Ailettes", Slot: "ПЛЕЧИ", Rarity: "rare", SellPrice: 150, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/2/29/Cosmetic_icon_Runed_Ailettes.png",
+		Cost: map[string]int{"choco": 2, "berry": 1, "swirl": 1, "mint": 1},
+	},
+	{
+		ID: "drape_of_foliate_magery", Name: "Drape of Foliate Magery", Slot: "СПИНА", Rarity: "uncommon", SellPrice: 90, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/b/b4/Cosmetic_icon_Drape_of_Foliate_Magery.png",
+		Cost: map[string]int{"choco": 2, "berry": 1, "swirl": 1},
+	},
+	{
+		ID: "modestly_braided_beard", Name: "Modestly Braided Beard", Slot: "БОРОДА", Rarity: "uncommon", SellPrice: 95, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/3/3b/Cosmetic_icon_Modestly_Braided_Beard.png",
+		Cost: map[string]int{"lime": 2, "mint": 1, "berry": 1},
+	},
+	{
+		ID: "runestaff_of_verodicia", Name: "Runestaff of Verodicia", Slot: "ПОСОХ", Rarity: "uncommon", SellPrice: 110, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/b/b4/Cosmetic_icon_Runestaff_of_Verodicia.png",
+		Cost: map[string]int{"berry": 2, "lime": 1, "choco": 1},
+	},
+	{
+		ID: "circlet_of_the_purist_ch", Name: "Circlet of the Purist Champion", Slot: "ГОЛОВА", Rarity: "uncommon", SellPrice: 90, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/5/5a/Cosmetic_icon_Circlet_of_the_Purist_Champion.png",
+		Cost: map[string]int{"lime": 1, "mint": 1, "berry": 1},
+	},
+	{
+		ID: "armor_of_the_purist_cham", Name: "Armor of the Purist Champion", Slot: "БРОНЯ", Rarity: "uncommon", SellPrice: 105, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/5/58/Cosmetic_icon_Armor_of_the_Purist_Champion.png",
+		Cost: map[string]int{"lime": 1, "mint": 1, "berry": 1},
+	},
+	{
+		ID: "stoic_mask_of_the_high_p", Name: "Stoic Mask of the High Plains", Slot: "ГОЛОВА", Rarity: "uncommon", SellPrice: 105, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/2/26/Stoic_Mask_of_the_High_Plains.png",
+		Cost: map[string]int{"swirl": 2, "choco": 1, "mint": 1},
+	},
+	{
+		ID: "wolf_cape_of_the_high_pl", Name: "Wolf Cape of the High Plains", Slot: "СПИНА", Rarity: "uncommon", SellPrice: 100, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/a/ac/Wolf_Cape_of_the_High_Plains.png",
+		Cost: map[string]int{"choco": 1, "berry": 1, "swirl": 1},
+	},
+	{
+		ID: "octopus_hat", Name: "Octopus Hat", Slot: "ГОЛОВА", Rarity: "uncommon", SellPrice: 105, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/2/21/Cosmetic_icon_Octopus_Hat.png",
+		Cost: map[string]int{"mint": 1, "swirl": 1, "lime": 1},
+	},
+	{
+		ID: "pirate_slayer_s_tricorn", Name: "Pirate Slayer's Tricorn", Slot: "ГОЛОВА", Rarity: "uncommon", SellPrice: 110, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/e/e5/Cosmetic_icon_Pirate_Slayer%27s_Tricorn.png",
+		Cost: map[string]int{"choco": 2, "berry": 1, "swirl": 1},
+	},
+	{
+		ID: "pirate_slayer_s_cutlass", Name: "Pirate Slayer's Cutlass", Slot: "МЕЧ", Rarity: "uncommon", SellPrice: 90, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/f/ff/Cosmetic_icon_Pirate_Slayer%27s_Cutlass.png",
+		Cost: map[string]int{"choco": 1, "berry": 1, "swirl": 1},
+	},
+	{
+		ID: "three_fold_mien_of_the_b", Name: "Three-Fold Mien of the Boar God", Slot: "ГОЛОВА", Rarity: "common", SellPrice: 70, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/e/eb/Cosmetic_icon_Three-Fold_Mien_of_the_Boar_God.png",
+		Cost: map[string]int{"choco": 1, "berry": 1, "swirl": 1},
+	},
+	{
+		ID: "grand_claive_of_the_unsh", Name: "Grand Claive of the Unshamed", Slot: "МЕЧ", Rarity: "common", SellPrice: 60, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/0/06/Grand_Claive_of_the_Unshamed.png",
+		Cost: map[string]int{"berry": 1, "lime": 1, "choco": 1},
+	},
+	{
+		ID: "diadem_of_the_goddess_en", Name: "Diadem of the Goddess Enthroned", Slot: "ГОЛОВА", Rarity: "common", SellPrice: 60, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/3/33/Cosmetic_icon_Diadem_of_the_Goddess_Enthroned.png",
+		Cost: map[string]int{"swirl": 1, "choco": 1},
+	},
+	{
+		ID: "crest_of_the_burning_cab", Name: "Crest of the Burning Cabal", Slot: "ПЛЕЧИ", Rarity: "common", SellPrice: 60, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/f/f2/Cosmetic_icon_Crest_of_the_Burning_Cabal.png",
+		Cost: map[string]int{"choco": 1, "berry": 1},
+	},
+	{
+		ID: "bracers_of_the_burning_c", Name: "Bracers of the Burning Cabal", Slot: "РУКИ", Rarity: "common", SellPrice: 60, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/9/9d/Cosmetic_icon_Bracers_of_the_Burning_Cabal.png",
+		Cost: map[string]int{"swirl": 1, "choco": 1},
+	},
+	{
+		ID: "coat_of_the_elder_grove", Name: "Coat of the Elder Grove", Slot: "ПЛЕЧИ", Rarity: "common", SellPrice: 55, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/d/d7/Cosmetic_icon_Coat_of_the_Elder_Grove.png",
+		Cost: map[string]int{"swirl": 1, "choco": 1},
+	},
+	{
+		ID: "twin_bull_adornment", Name: "Twin Bull Adornment", Slot: "ГОЛОВА", Rarity: "common", SellPrice: 70, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/4/49/Cosmetic_icon_Twin_Bull_Adornment.png",
+		Cost: map[string]int{"lime": 1, "mint": 1},
+	},
+	{
+		ID: "tayrnhelm_of_the_swordma", Name: "Tayrnhelm of the Swordmaster", Slot: "ГОЛОВА", Rarity: "common", SellPrice: 60, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/0/01/Cosmetic_icon_Tayrnhelm_of_the_Swordmaster.png",
+		Cost: map[string]int{"berry": 1, "lime": 1},
+	},
+	{
+		ID: "fluted_guard_of_the_swor", Name: "Fluted Guard of the Swordmaster", Slot: "РУКИ", Rarity: "common", SellPrice: 55, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/1/1f/Cosmetic_icon_Fluted_Guard_of_the_Swordmaster.png",
+		Cost: map[string]int{"mint": 1, "swirl": 1, "lime": 1},
+	},
+	{
+		ID: "girth_of_the_swordmaster", Name: "Girth of the Swordmaster", Slot: "ПОЯС", Rarity: "common", SellPrice: 60, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/f/f2/Cosmetic_icon_Girth_of_the_Swordmaster.png",
+		Cost: map[string]int{"lime": 1, "mint": 1},
+	},
+	{
+		ID: "helm_of_the_radiant_crus", Name: "Helm of the Radiant Crusader", Slot: "ГОЛОВА", Rarity: "common", SellPrice: 70, IsSet: false,
+		Img: "https://static.wikia.nocookie.net/dota2_gamepedia/images/2/23/Cosmetic_icon_Helm_of_the_Radiant_Crusader.png",
+		Cost: map[string]int{"choco": 1, "berry": 1},
+	},
 }
 
 var (
@@ -213,11 +653,13 @@ func cryptoRandInt(n int) int {
 	return int(v.Int64())
 }
 
-// Hard drop rates:
-// 0.5% Arcana (5 / 1000)
+// Hard drop rates (sum = 1000):
+// 0.5% Arcana   (5 / 1000)
 // 7.5% Immortal (75 / 1000)
-// 24.0% Mythical (240 / 1000)
-// 68.0% Rare (680 / 1000)
+// 14.0% Mythical (140 / 1000)
+// 22.0% Rare     (220 / 1000)
+// 26.0% Uncommon (260 / 1000)
+// 30.0% Common   (300 / 1000)
 func rollDistinctShelf(exclude map[string]bool) []string {
 	used := make(map[string]bool)
 	for k, v := range exclude {
@@ -226,16 +668,20 @@ func rollDistinctShelf(exclude map[string]bool) []string {
 	shelf := make([]string, 0, 3)
 	for len(shelf) < 3 {
 		roll := cryptoRandInt(1000)
-		targetRarity := "rare"
+		targetRarity := "common"
 		switch {
 		case roll < 5:
 			targetRarity = "arcana"
 		case roll < 80:
 			targetRarity = "immortal"
-		case roll < 320:
+		case roll < 220:
 			targetRarity = "mythical"
-		default:
+		case roll < 440:
 			targetRarity = "rare"
+		case roll < 700:
+			targetRarity = "uncommon"
+		default:
+			targetRarity = "common"
 		}
 		pool := catalogByRarity(targetRarity)
 		candidates := make([]CaravanItem, 0, len(pool))
@@ -289,7 +735,11 @@ func normalizeCaravanState(st *CaravanState) {
 		}
 	}
 	if len(st.Shelf) != 3 {
-		st.Shelf = rollDistinctShelf(nil)
+		prevShelf := make(map[string]bool, len(st.Shelf))
+		for _, s := range st.Shelf {
+			prevShelf[s] = true
+		}
+		st.Shelf = rollDistinctShelf(prevShelf)
 	}
 	if len(st.Recipes) == 0 {
 		st.Recipes = defaultRecipes()
@@ -598,7 +1048,11 @@ func registerCaravanRoutes(mux *http.ServeMux) {
 			authMu.Unlock()
 		}
 
-		st.Shelf = rollDistinctShelf(nil)
+		prevShelf := make(map[string]bool, len(st.Shelf))
+		for _, s := range st.Shelf {
+			prevShelf[s] = true
+		}
+		st.Shelf = rollDistinctShelf(prevShelf)
 		saveCaravanStateDB(v.ID, st)
 		payload := buildCaravanPayload(st, coins)
 		payload["paidReroll"] = paid
@@ -910,6 +1364,14 @@ func registerCaravanRoutes(mux *http.ServeMux) {
 
 		nextRarity := srcCat.Rarity
 		switch srcCat.Rarity {
+		case "common":
+			if cryptoRandInt(100) < 45 { // 45% Common -> Uncommon
+				nextRarity = "uncommon"
+			}
+		case "uncommon":
+			if cryptoRandInt(100) < 40 { // 40% Uncommon -> Rare
+				nextRarity = "rare"
+			}
 		case "rare":
 			if cryptoRandInt(100) < 35 { // 35% Rare -> Mythical
 				nextRarity = "mythical"

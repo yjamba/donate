@@ -702,6 +702,7 @@ func main() {
 				"watchSec":        snap.WatchSec,
 				"nextRewardInSec": 300 - snap.WatchSec,
 				"miningReward":    colStats.MiningReward,
+				"collection":      colStats,
 			},
 		})
 	})
@@ -765,6 +766,7 @@ func main() {
 			"nextRewardInSec": 300 - watchSec,
 			"rewarded":        rewarded,
 			"miningReward":    miningReward,
+			"collection":      colStats,
 		})
 	})
 
@@ -1668,7 +1670,13 @@ const sendPageHTML = `<!DOCTYPE html>
   .d2-slot.arcana::before { content:''; position:absolute; inset:0; background: radial-gradient(circle at 30% 25%, rgba(250,204,21,0.22) 0%, transparent 45%), radial-gradient(circle at 75% 60%, rgba(56,189,248,0.25) 0%, transparent 50%); pointer-events:none; animation: d2Glow 2.4s ease-in-out infinite alternate; }
   @keyframes d2Glow { from { opacity:.65; } to { opacity:1; } }
   .d2-slot-tag { font-size:10px; text-transform:uppercase; letter-spacing:.08em; padding:2px 7px; border-radius:4px; background:rgba(0,0,0,0.55); border:1px solid #334155; color:#94a3b8; z-index:1; }
-  .d2-slot.arcana .d2-slot-tag { color:#ade55c; border-color:#ade55c; }
+  .d2-slot-tag.t-common { color:#b0c3d9; border-color:#64748b; }
+  .d2-slot-tag.t-uncommon { color:#5e98d9; border-color:#5e98d9; }
+  .d2-slot-tag.t-rare { color:#60a5fa; border-color:#4b69ff; }
+  .d2-slot-tag.t-mythical { color:#c084fc; border-color:#8847ff; }
+  .d2-slot-tag.t-immortal { color:#fbbf24; border-color:#e4ae39; }
+  .d2-slot-tag.t-arcana { color:#ade55c; border-color:#ade55c; }
+  .d2-slot .d2-rarity-bar { position:absolute; bottom:0; left:0; right:0; }
   .d2-slot-img { width:128px; height:96px; object-fit:cover; border-radius:6px; filter: drop-shadow(0 10px 18px rgba(0,0,0,0.85)); z-index:1; margin:10px 0; }
   .d2-slot-name { font-size:13px; font-weight:700; color:#e2e8f0; text-align:center; line-height:1.25; min-height:32px; z-index:1; }
   .d2-candies-row { display:flex; flex-wrap:wrap; justify-content:center; gap:4px; margin:8px 0 10px; min-height:26px; z-index:1; }
@@ -1716,6 +1724,7 @@ const sendPageHTML = `<!DOCTYPE html>
   .d2-sell-btn:hover { background:#313b4c; }
   .d2-rarity-bar { height:4px; width:100%; }
   .r-common { background:#b0c3d9; }
+  .r-uncommon { background:#5e98d9; }
   .r-rare { background:#4b69ff; }
   .r-mythical { background:#8847ff; }
   .r-immortal { background:#e4ae39; }
@@ -1784,6 +1793,7 @@ const sendPageHTML = `<!DOCTYPE html>
       <a href="/auth/logout" style="font-size:11px;color:#a8a8be;text-decoration:none;">Выйти</a>
     </div>
   </div>
+  <div id="topCollectionBar" style="display:none;background:#101018;border:1px solid #262638;border-radius:10px;padding:7px 11px;margin:-6px 0 12px;font-size:11px;color:#cbd5e1;text-align:center;line-height:1.45;"></div>
   <div id="mainApp">
   <div id="offlineNotice" style="display:none;background:#2a171c;border:1px solid #ef4444;color:#fca5a5;border-radius:10px;padding:10px 12px;font-size:12px;text-align:center;margin-bottom:12px;">
     🔴 Стрим оффлайн — донаты на экран и майнинг ₿ откроются на стриме (Колесо и Арсенал работают 24/7!)
@@ -2085,6 +2095,7 @@ async function loadMe() {
     if (d.user.avatarUrl) document.getElementById('uAvatar').src = d.user.avatarUrl;
     applyStreamLiveUI(d.streamLive, d.user.coins);
     if (d.user.miningReward) myMiningReward = d.user.miningReward;
+    if (d.user.collection) { collectionStats = d.user.collection; renderCollectionBanner(); }
     nextRewardSec = d.user.nextRewardInSec || 0;
     document.getElementById('uTimer').textContent = formatTimer(nextRewardSec, lastStreamLive);
     updateDonateBtn();
@@ -2100,6 +2111,7 @@ setInterval(async () => {
     const wasLive = lastStreamLive;
     applyStreamLiveUI(d.streamLive, d.coins);
     if (d.miningReward) myMiningReward = d.miningReward;
+    if (d.collection) { collectionStats = d.collection; renderCollectionBanner(); }
     nextRewardSec = d.nextRewardInSec || 0;
     document.getElementById('uTimer').textContent = formatTimer(nextRewardSec, lastStreamLive);
     if (!wasLive && lastStreamLive) loadPrediction();
@@ -2637,12 +2649,15 @@ function renderCaravan() {
         costHTML += candyIconHTML(c, isMissing);
       }
     }
+    const rUp = (item.rarity || 'rare').toUpperCase();
+    const tagTxt = (item.slot && item.slot.toUpperCase() === rUp) ? rUp : (item.slot + ' · ' + rUp);
     card.innerHTML =
-      '<div class="d2-slot-tag">' + item.slot + '</div>' +
+      '<div class="d2-slot-tag t-' + item.rarity + '">' + tagTxt + '</div>' +
       '<img class="d2-slot-img" loading="lazy" src="' + item.img + '" alt="">' +
       '<div class="d2-slot-name">' + item.name + '</div>' +
       '<div class="d2-candies-row">' + costHTML + '</div>' +
-      '<button type="button" class="d2-btn-metal" ' + (canBuy ? '' : 'disabled') + ' onclick="claimCaravanSlot(' + idx + ')">' + (canBuy ? 'ОБМЕНЯТЬ' : 'МАЛО КОНФЕТ') + '</button>';
+      '<button type="button" class="d2-btn-metal" ' + (canBuy ? '' : 'disabled') + ' onclick="claimCaravanSlot(' + idx + ')">' + (canBuy ? 'ОБМЕНЯТЬ' : 'МАЛО КОНФЕТ') + '</button>' +
+      '<div class="d2-rarity-bar r-' + item.rarity + '"></div>';
     slotsEl.appendChild(card);
   });
 
@@ -2811,18 +2826,24 @@ let collectionStats = { mythical: 0, immortal: 0, arcana: 0, bonusBtc: 0, mining
 let marketListings = [];
 
 function renderCollectionBanner() {
+  const m = collectionStats.mythical || 0;
+  const im = collectionStats.immortal || 0;
+  const ar = collectionStats.arcana || 0;
+  const rew = collectionStats.miningReward || 50;
+  myMiningReward = rew;
+  const summaryHTML =
+    '⚡ Майнинг: <b style="color:#ffd166;">' + rew + ' ₿ / 5 мин</b> &nbsp;|&nbsp; ' +
+    '<span style="color:' + (m >= 10 ? '#4ade80' : '#c084fc') + ';">Mythical: ' + m + '/10 (+5 ₿)</span> · ' +
+    '<span style="color:' + (im >= 5 ? '#4ade80' : '#fbbf24') + ';">Immortal: ' + im + '/5 (+10 ₿)</span> · ' +
+    '<span style="color:' + (ar >= 3 ? '#4ade80' : '#ade55c') + ';">Arcana: ' + ar + '/3 (+20 ₿)</span>';
+  const topBar = document.getElementById('topCollectionBar');
+  if (topBar) {
+    topBar.style.display = 'block';
+    topBar.innerHTML = summaryHTML;
+  }
   const txt = document.getElementById('collectionStatsText');
   if (txt) {
-    const m = collectionStats.mythical || 0;
-    const im = collectionStats.immortal || 0;
-    const ar = collectionStats.arcana || 0;
-    const rew = collectionStats.miningReward || 50;
-    myMiningReward = rew;
-    txt.innerHTML =
-      '⚡ Майнинг: <b style="color:#ffd166;">' + rew + ' ₿ / 5 мин</b> &nbsp;|&nbsp; ' +
-      '<span style="color:' + (m >= 10 ? '#4ade80' : '#c084fc') + ';">Mythical: ' + m + '/10 (+5 ₿)</span> · ' +
-      '<span style="color:' + (im >= 5 ? '#4ade80' : '#fbbf24') + ';">Immortal: ' + im + '/5 (+10 ₿)</span> · ' +
-      '<span style="color:' + (ar >= 3 ? '#4ade80' : '#ade55c') + ';">Arcana: ' + ar + '/3 (+20 ₿)</span>';
+    txt.innerHTML = summaryHTML;
   }
   const refBar = document.getElementById('reforgeBar');
   if (!refBar) return;
@@ -2883,7 +2904,7 @@ function renderArmoryGrid() {
     return true;
   });
 
-  const rOrder = { arcana: 5, immortal: 4, mythical: 3, rare: 2, common: 1 };
+  const rOrder = { arcana: 6, immortal: 5, mythical: 4, rare: 3, uncommon: 2, common: 1 };
   list.sort((a, b) => {
     if (sortMode === 'price_desc') return b.price - a.price;
     if (sortMode === 'price_asc') return a.price - b.price;
