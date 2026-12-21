@@ -1636,6 +1636,68 @@ const sendPageHTML = `<!DOCTYPE html>
   body { margin: 0; min-height: 100vh; background: #0e0e14; color: #f5f5f7; display: flex; align-items: center; justify-content: center; padding: 16px; }
   .card { width: 100%; max-width: 440px; background: #181824; border: 1px solid #2b2b3d; border-radius: 16px; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,0.5); transition: max-width .2s ease; }
   .card.wide { max-width: 680px; }
+  .card.armory-wide { max-width: 1080px; }
+  /* Dota 2 Armory & Candyworks Mockup */
+  .d2-subnav { display:flex; align-items:center; justify-content:space-between; gap:12px; border-bottom:1px solid #2b323d; padding-bottom:10px; margin-bottom:14px; flex-wrap:wrap; }
+  .d2-subtabs { display:flex; gap:16px; align-items:center; }
+  .d2-subtab { background:none; border:none; color:#7b8494; font-size:13px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; cursor:pointer; padding:4px 0; border-bottom:2px solid transparent; transition:color .15s, border-color .15s; }
+  .d2-subtab:hover { color:#cbd5e1; }
+  .d2-subtab.active { color:#fff; border-bottom-color:#eab308; }
+  .d2-badge-demo { font-size:11px; background:#232834; border:1px solid #384152; color:#94a3b8; padding:3px 8px; border-radius:6px; }
+  .d2-caravan-wrap { display:grid; grid-template-columns: 1fr 290px; gap:16px; align-items:start; }
+  @media (max-width: 860px) { .d2-caravan-wrap { grid-template-columns: 1fr; } }
+  .d2-slots { display:grid; grid-template-columns: repeat(3, 1fr); gap:12px; }
+  @media (max-width: 600px) { .d2-slots { grid-template-columns: 1fr; } }
+  .d2-slot { position:relative; min-height:310px; background: linear-gradient(180deg, #161a23 0%, #0d1016 70%, #151922 100%); border:1px solid #2c3444; border-radius:8px; padding:14px 10px 12px; display:flex; flex-direction:column; align-items:center; justify-content:space-between; overflow:hidden; transition:transform .2s, border-color .2s, opacity .2s; }
+  .d2-slot.rolling { opacity:.35; transform:scale(0.96); }
+  .d2-slot.arcana { border-color:#38bdf8; box-shadow: inset 0 0 40px rgba(45,212,191,0.22), 0 0 22px rgba(45,212,191,0.22); background: radial-gradient(circle at 50% 45%, rgba(45,212,191,0.28) 0%, #101820 68%, #0a0d12 100%); }
+  .d2-slot.arcana::before { content:''; position:absolute; inset:0; background: radial-gradient(circle at 30% 25%, rgba(250,204,21,0.22) 0%, transparent 45%), radial-gradient(circle at 75% 60%, rgba(56,189,248,0.25) 0%, transparent 50%); pointer-events:none; animation: d2Glow 2.4s ease-in-out infinite alternate; }
+  @keyframes d2Glow { from { opacity:.65; } to { opacity:1; } }
+  .d2-slot-tag { font-size:10px; text-transform:uppercase; letter-spacing:.08em; padding:2px 7px; border-radius:4px; background:rgba(0,0,0,0.55); border:1px solid #334155; color:#94a3b8; z-index:1; }
+  .d2-slot.arcana .d2-slot-tag { color:#ade55c; border-color:#ade55c; }
+  .d2-slot-img { width:128px; height:96px; object-fit:cover; border-radius:6px; filter: drop-shadow(0 10px 18px rgba(0,0,0,0.85)); z-index:1; margin:10px 0; }
+  .d2-slot-name { font-size:13px; font-weight:700; color:#e2e8f0; text-align:center; line-height:1.25; min-height:32px; z-index:1; }
+  .d2-candies-row { display:flex; flex-wrap:wrap; justify-content:center; gap:4px; margin:8px 0 10px; min-height:24px; z-index:1; }
+  .d2-candy-dot { display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:50%; font-size:12px; box-shadow:0 2px 5px rgba(0,0,0,0.5); }
+  .d2-btn-metal { width:100%; padding:8px 10px; background: linear-gradient(180deg, #323946 0%, #1d222b 100%); border:1px solid #525d73; border-radius:4px; color:#e2e8f0; font-size:12px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; cursor:pointer; z-index:1; }
+  .d2-btn-metal:hover { background: linear-gradient(180deg, #414a5b 0%, #262d38 100%); border-color:#94a3b8; }
+  .d2-btn-metal:disabled { opacity:.45; cursor:not-allowed; }
+  .d2-reroll-bar { margin-top:12px; padding:10px 12px; background:#11151d; border:1px solid #28303e; border-radius:8px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+  .d2-dice-row { display:flex; gap:5px; align-items:center; flex-wrap:wrap; }
+  .d2-die { width:22px; height:22px; border-radius:5px; display:inline-flex; align-items:center; justify-content:center; font-size:13px; background:#1e293b; border:1px solid #475569; color:#86efac; transition:opacity .2s; }
+  .d2-die.used { opacity:.22; filter:grayscale(1); }
+  .d2-sidebar { background: linear-gradient(180deg, #211c26 0%, #15131a 100%); border:1px solid #3c3447; border-radius:8px; padding:12px; }
+  .d2-pot-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-bottom:10px; border-bottom:1px solid #342c3e; margin-bottom:10px; }
+  .d2-pot-count { font-size:24px; font-weight:800; color:#fff; line-height:1; }
+  .d2-candy-grid { display:grid; grid-template-columns: repeat(5, 1fr); gap:5px; margin-bottom:12px; }
+  .d2-candy-cell { background:#110f16; border:1px solid #2e2838; border-radius:5px; padding:5px 2px; text-align:center; font-size:12px; }
+  .d2-candy-cell span { display:block; font-size:10px; color:#cbd5e1; font-weight:700; margin-top:2px; }
+  .d2-recipe-list { display:flex; flex-direction:column; gap:6px; margin-bottom:10px; }
+  .d2-recipe-row { display:flex; align-items:center; justify-content:space-between; gap:6px; background:#16131c; border:1px solid #2d2638; border-radius:5px; padding:6px 8px; font-size:12px; cursor:pointer; }
+  .d2-recipe-row:hover { border-color:#a855f7; background:#1f1a28; }
+  .d2-armory-controls { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px; font-size:12px; color:#94a3b8; }
+  .d2-armory-checks { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  .d2-armory-checks label { display:inline-flex; align-items:center; gap:5px; margin:0; cursor:pointer; font-size:12px; color:#cbd5e1; }
+  .d2-armory-sort { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .d2-armory-sort select, .d2-armory-sort input { margin:0; padding:6px 10px; font-size:12px; width:auto; min-width:130px; background:#0f131a; border:1px solid #2c3545; border-radius:6px; }
+  .d2-grid { display:grid; grid-template-columns: repeat(4, 1fr); gap:10px; }
+  @media (max-width: 780px) { .d2-grid { grid-template-columns: repeat(2, 1fr); } }
+  .d2-item-card { position:relative; background: linear-gradient(180deg, #1d222c 0%, #11141b 100%); border:1px solid #2c3342; border-radius:4px; overflow:hidden; display:flex; flex-direction:column; transition:transform .15s, border-color .15s; }
+  .d2-item-card:hover { transform:translateY(-2px); border-color:#64748b; }
+  .d2-price-tag { position:absolute; top:6px; left:6px; background:rgba(10,13,18,0.86); border:1px solid #334155; color:#e2e8f0; font-size:10px; font-weight:700; padding:2px 6px; border-radius:3px; z-index:2; }
+  .d2-item-thumb { width:100%; height:94px; object-fit:cover; display:block; background:#0c0f15; }
+  .d2-item-body { padding:7px 8px; text-align:center; flex:1; display:flex; flex-direction:column; justify-content:space-between; }
+  .d2-item-title { font-size:12px; font-weight:700; color:#e2e8f0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .d2-item-slot { font-size:10px; color:#7b8494; text-transform:uppercase; margin-top:2px; letter-spacing:.04em; }
+  .d2-item-foot { margin-top:6px; padding-top:5px; border-top:1px solid #252b38; display:flex; align-items:center; justify-content:space-between; font-size:10px; font-weight:700; color:#cbd5e1; }
+  .d2-sell-btn { background:#232a36; border:1px solid #3e495e; color:#ffd166; font-size:10px; font-weight:700; padding:2px 7px; border-radius:3px; cursor:pointer; }
+  .d2-sell-btn:hover { background:#313b4c; }
+  .d2-rarity-bar { height:4px; width:100%; }
+  .r-common { background:#b0c3d9; }
+  .r-rare { background:#4b69ff; }
+  .r-mythical { background:#8847ff; }
+  .r-immortal { background:#e4ae39; }
+  .r-arcana { background:#ade55c; }
   h1 { margin: 0 0 18px; font-size: 22px; text-align: center; color: #ffd166; }
   label { display: block; font-size: 13px; color: #a8a8be; margin-bottom: 6px; }
   input[type="text"], textarea, select {
@@ -1709,6 +1771,7 @@ const sendPageHTML = `<!DOCTYPE html>
     <button type="button" class="tab" onclick="switchTab('chat', this)">💬 Чат</button>
     <button type="button" class="tab" id="predTabBtn" onclick="switchTab('pred', this)">🎲 Ставки</button>
     <button type="button" class="tab" onclick="switchTab('wheel', this)">🎡 Колесо</button>
+    <button type="button" class="tab" onclick="switchTab('armory', this)">🎒 Арсенал</button>
   </div>
   <form id="form">
     <div class="row">
@@ -1784,6 +1847,71 @@ const sendPageHTML = `<!DOCTYPE html>
     <button type="button" id="spinBtn" onclick="spinWheel()" style="width:100%;padding:14px;border:none;border-radius:10px;font-size:16px;font-weight:700;background:linear-gradient(135deg,#38bdf8,#2563eb);color:#fff;cursor:pointer;">❄️ Крутить за 10 ₿</button>
     <div class="status" id="wheelStatus"></div>
   </div>
+  <div id="armoryFields" style="display:none;">
+    <div class="d2-subnav">
+      <div class="d2-subtabs">
+        <button type="button" class="d2-subtab active" id="subTabCaravan" onclick="switchArmorySub('caravan')">🍬 Конфетный караван</button>
+        <button type="button" class="d2-subtab" id="subTabItems" onclick="switchArmorySub('items')">📦 Все предметы</button>
+      </div>
+      <span class="d2-badge-demo">🧪 Визуальная болванка (тест)</span>
+    </div>
+
+    <div id="armoryCaravanView">
+      <div class="d2-caravan-wrap">
+        <div>
+          <div class="d2-slots" id="caravanSlots"></div>
+          <div class="d2-reroll-bar">
+            <div class="d2-dice-row" id="rerollDice"></div>
+            <button type="button" class="d2-btn-metal" style="width:auto;padding:9px 16px;" id="rerollBtn" onclick="rerollCaravan()">🎲 ОБНОВИТЬ ПРЕДМЕТЫ</button>
+          </div>
+          <div style="font-size:11px;color:#7b8494;margin-top:8px;" id="caravanStatus">Нажми «Обновить предметы», чтобы прокрутить 3 слота (бесплатно до 10 рероллов).</div>
+        </div>
+        <div class="d2-sidebar">
+          <div class="d2-pot-head">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <div style="font-size:28px;">🍯</div>
+              <div>
+                <div class="d2-pot-count" id="candyTotal">34</div>
+                <div style="font-size:10px;color:#a8a8be;letter-spacing:.06em;">КОНФЕТ</div>
+              </div>
+            </div>
+            <button type="button" class="d2-btn-metal" style="width:auto;padding:6px 10px;font-size:10px;" onclick="refillCandiesMock()">+ МЕШОЧЕК</button>
+          </div>
+          <div style="font-size:10px;color:#94a3b8;letter-spacing:.08em;margin-bottom:6px;text-align:center;">ВАШИ КОНФЕТЫ</div>
+          <div class="d2-candy-grid" id="candyBagGrid"></div>
+          <div style="font-size:10px;color:#94a3b8;letter-spacing:.08em;margin-bottom:6px;text-align:center;">ОБМЕН ПО РЕЦЕПТУ</div>
+          <div class="d2-recipe-list" id="candyRecipes"></div>
+          <div style="font-size:10px;color:#94a3b8;letter-spacing:.08em;margin-bottom:6px;text-align:center;">СВОЙ РЕЦЕПТ (3 → 1)</div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <select id="customFromCandy" style="margin:0;padding:5px;font-size:12px;background:#110f16;"></select>
+            <span style="color:#a8a8be;font-size:12px;">→</span>
+            <select id="customToCandy" style="margin:0;padding:5px;font-size:12px;background:#110f16;"></select>
+            <button type="button" class="d2-btn-metal" style="width:auto;padding:6px 9px;" onclick="exchangeCustomCandy()">⇄</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="armoryItemsView" style="display:none;">
+      <div class="d2-armory-controls">
+        <div class="d2-armory-checks">
+          <label><input type="checkbox" id="chkDupes" onchange="renderArmoryGrid()"> Только дубликаты</label>
+          <label><input type="checkbox" id="chkSets" onchange="renderArmoryGrid()"> Комплекты</label>
+        </div>
+        <div class="d2-armory-sort">
+          <span>Сортировка:</span>
+          <select id="armorySort" onchange="renderArmoryGrid()">
+            <option value="price_desc">по цене (дороже)</option>
+            <option value="price_asc">по цене (дешевле)</option>
+            <option value="rarity">по редкости</option>
+            <option value="name">по названию</option>
+          </select>
+          <input type="text" id="armorySearch" placeholder="Найти в арсенале..." oninput="renderArmoryGrid()">
+        </div>
+      </div>
+      <div class="d2-grid" id="armoryGrid"></div>
+    </div>
+  </div>
   </div>
 </div>
 <script>
@@ -1843,9 +1971,11 @@ function switchTab(m, el) {
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   el.classList.add('active');
   document.querySelector('.card').classList.toggle('wide', m === 'wheel');
-  document.getElementById('form').style.display = (m === 'pred' || m === 'wheel') ? 'none' : 'block';
+  document.querySelector('.card').classList.toggle('armory-wide', m === 'armory');
+  document.getElementById('form').style.display = (m === 'pred' || m === 'wheel' || m === 'armory') ? 'none' : 'block';
   document.getElementById('predFields').style.display = m === 'pred' ? 'block' : 'none';
   document.getElementById('wheelFields').style.display = m === 'wheel' ? 'block' : 'none';
+  document.getElementById('armoryFields').style.display = m === 'armory' ? 'block' : 'none';
   document.getElementById('donateFields').style.display = m === 'donate' ? 'block' : 'none';
   document.getElementById('amtCol').style.display = m === 'donate' ? 'block' : 'none';
   document.getElementById('chatFields').style.display = m === 'chat' ? 'block' : 'none';
@@ -1855,6 +1985,7 @@ function switchTab(m, el) {
   statusEl.textContent = '';
   if (m === 'pred') loadPrediction();
   if (m === 'wheel') initWheel();
+  if (m === 'armory') initArmoryMock();
 }
 
 let lastStreamLive = false;
@@ -2372,6 +2503,242 @@ form.addEventListener('submit', async (e) => {
     if (!cooldownStarted) btn.disabled = false;
   }
 });
+
+// === Mock Armory & Candyworks Caravan ===
+const D2_CANDIES = [
+  { id: 'lime', icon: '🍏', bg: '#4d7c0f', name: 'Лайм' },
+  { id: 'swirl', icon: '🍥', bg: '#991b1b', name: 'Карамель' },
+  { id: 'berry', icon: '🫐', bg: '#3730a3', name: 'Ежевика' },
+  { id: 'mint', icon: '🍬', bg: '#0e7490', name: 'Мята' },
+  { id: 'choco', icon: '🍫', bg: '#3f3f46', name: 'Шоколад' }
+];
+const D2_CATALOG = [
+  { id: 'jug_arcana', name: 'Bladeform Legacy', slot: 'ARCANA', rarity: 'arcana', price: 850, isSet: true, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/juggernaut.png', cost: { lime: 4, swirl: 5, berry: 4, mint: 4, choco: 3 } },
+  { id: 'cm_arcana', name: 'Frost Avalanche', slot: 'ARCANA', rarity: 'arcana', price: 820, isSet: true, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/crystal_maiden.png', cost: { lime: 3, swirl: 4, berry: 5, mint: 5, choco: 3 } },
+  { id: 'cult_aktok', name: 'Cult of Aktok', slot: 'ГОЛОВА', rarity: 'immortal', price: 320, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/venomancer.png', cost: { lime: 3, swirl: 2, berry: 2 } },
+  { id: 'gimlek', name: 'Gimlek Decanter', slot: 'ОРУЖИЕ', rarity: 'immortal', price: 197, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/ogre_magi.png', cost: { swirl: 3, choco: 2 } },
+  { id: 'winds_conq', name: 'Winds of Conquest', slot: 'КОМПЛЕКТ', rarity: 'mythical', price: 102, isSet: true, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/legion_commander.png', cost: { lime: 2, swirl: 3, berry: 1 } },
+  { id: 'wings_paladin', name: 'Wings of the Paladin Set', slot: 'КОМПЛЕКТ', rarity: 'rare', price: 68, isSet: true, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/omniknight.png', cost: { lime: 1, swirl: 3 } },
+  { id: 'bristle_ann', name: 'Mega-Kills: Bristleback', slot: 'ДИКТОР', rarity: 'mythical', price: 125, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/bristleback.png', cost: { swirl: 3, berry: 3, choco: 3 } },
+  { id: 'orb_deliv', name: 'Orb of Deliverance', slot: 'ОРУЖИЕ', rarity: 'immortal', price: 122, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/rubick.png', cost: { berry: 2, mint: 3 } },
+  { id: 'glare_tyrant', name: 'Glare of the Tyrant', slot: 'РУКИ', rarity: 'rare', price: 59, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/lich.png', cost: { mint: 2, choco: 2 } },
+  { id: 'pa_taunt', name: 'Насмешка: Deadly Grace', slot: 'НАСМЕШКА', rarity: 'mythical', price: 125, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/phantom_assassin.png', cost: { berry: 3, choco: 2 } },
+  { id: 'pudge_hook', name: 'Ripper’s Reel', slot: 'ОРУЖИЕ', rarity: 'immortal', price: 240, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/pudge.png', cost: { swirl: 4, choco: 3 } },
+  { id: 'invoker_dark', name: 'Dark Artistry Cape', slot: 'СПИНА', rarity: 'immortal', price: 410, isSet: false, img: 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/invoker.png', cost: { berry: 4, mint: 3, choco: 2 } }
+];
+
+let mockInited = false;
+let mockRerolls = 10;
+let mockBag = { lime: 7, swirl: 8, berry: 6, mint: 7, choco: 6 };
+let mockShelf = [];
+let mockInventory = [];
+
+function initArmoryMock() {
+  if (mockInited) return;
+  mockInited = true;
+  mockShelf = [D2_CATALOG[6], D2_CATALOG[5], D2_CATALOG[0]];
+  mockInventory = [
+    { ...D2_CATALOG[2], uid: 1 },
+    { ...D2_CATALOG[3], uid: 2 },
+    { ...D2_CATALOG[9], uid: 3 },
+    { ...D2_CATALOG[7], uid: 4 },
+    { ...D2_CATALOG[4], uid: 5 },
+    { ...D2_CATALOG[8], uid: 6 },
+    { ...D2_CATALOG[8], uid: 7 },
+    { ...D2_CATALOG[10], uid: 8 }
+  ];
+  const fromSel = document.getElementById('customFromCandy');
+  const toSel = document.getElementById('customToCandy');
+  if (fromSel && toSel) {
+    D2_CANDIES.forEach((c, idx) => {
+      fromSel.add(new Option(c.icon + ' ' + c.name, c.id));
+      toSel.add(new Option(c.icon + ' ' + c.name, c.id));
+      if (idx === 1) fromSel.selectedIndex = 1;
+      if (idx === 3) toSel.selectedIndex = 3;
+    });
+  }
+  renderCaravan();
+  renderArmoryGrid();
+}
+
+function switchArmorySub(sub) {
+  document.getElementById('subTabCaravan').classList.toggle('active', sub === 'caravan');
+  document.getElementById('subTabItems').classList.toggle('active', sub === 'items');
+  document.getElementById('armoryCaravanView').style.display = sub === 'caravan' ? 'block' : 'none';
+  document.getElementById('armoryItemsView').style.display = sub === 'items' ? 'block' : 'none';
+  if (sub === 'items') renderArmoryGrid();
+}
+
+function renderCaravan() {
+  const slotsEl = document.getElementById('caravanSlots');
+  slotsEl.innerHTML = '';
+  mockShelf.forEach((item, idx) => {
+    const card = document.createElement('div');
+    card.className = 'd2-slot' + (item.rarity === 'arcana' ? ' arcana' : '');
+    let canBuy = true;
+    let costHTML = '';
+    for (const c of D2_CANDIES) {
+      const need = (item.cost && item.cost[c.id]) || 0;
+      if ((mockBag[c.id] || 0) < need) canBuy = false;
+      for (let k = 0; k < need; k++) {
+        costHTML += '<span class="d2-candy-dot" style="background:' + c.bg + '" title="' + c.name + '">' + c.icon + '</span>';
+      }
+    }
+    card.innerHTML =
+      '<div class="d2-slot-tag">' + item.slot + '</div>' +
+      '<img class="d2-slot-img" loading="lazy" src="' + item.img + '" alt="">' +
+      '<div class="d2-slot-name">' + item.name + '</div>' +
+      '<div class="d2-candies-row">' + costHTML + '</div>' +
+      '<button type="button" class="d2-btn-metal" ' + (canBuy ? '' : 'disabled') + ' onclick="claimCaravanSlot(' + idx + ')">' + (canBuy ? 'ОБМЕН' : 'МАЛО КОНФЕТ') + '</button>';
+    slotsEl.appendChild(card);
+  });
+
+  const diceEl = document.getElementById('rerollDice');
+  diceEl.innerHTML = '';
+  for (let i = 0; i < 10; i++) {
+    const d = document.createElement('span');
+    d.className = 'd2-die' + (i >= mockRerolls ? ' used' : '');
+    d.textContent = '🎲';
+    diceEl.appendChild(d);
+  }
+  const rBtn = document.getElementById('rerollBtn');
+  if (rBtn) rBtn.disabled = mockRerolls <= 0;
+
+  let total = 0;
+  const bagEl = document.getElementById('candyBagGrid');
+  bagEl.innerHTML = '';
+  D2_CANDIES.forEach(c => {
+    const cnt = mockBag[c.id] || 0;
+    total += cnt;
+    const cell = document.createElement('div');
+    cell.className = 'd2-candy-cell';
+    cell.innerHTML = c.icon + '<span>' + cnt + '</span>';
+    bagEl.appendChild(cell);
+  });
+  document.getElementById('candyTotal').textContent = total;
+
+  const recEl = document.getElementById('candyRecipes');
+  recEl.innerHTML = '';
+  const recipes = [
+    { from: 'lime', fn: 2, to: 'swirl', tn: 2 },
+    { from: 'berry', fn: 1, to: 'choco', tn: 1 },
+    { from: 'mint', fn: 2, to: 'lime', tn: 3 },
+    { from: 'swirl', fn: 1, to: 'mint', tn: 1 }
+  ];
+  recipes.forEach(rp => {
+    const fc = D2_CANDIES.find(x => x.id === rp.from);
+    const tc = D2_CANDIES.find(x => x.id === rp.to);
+    const row = document.createElement('div');
+    row.className = 'd2-recipe-row';
+    row.innerHTML = '<span>' + fc.icon.repeat(rp.fn) + '</span><span>▶</span><span>' + tc.icon.repeat(rp.tn) + '</span>';
+    row.onclick = () => {
+      if ((mockBag[rp.from] || 0) < rp.fn) return;
+      mockBag[rp.from] -= rp.fn;
+      mockBag[rp.to] = (mockBag[rp.to] || 0) + rp.tn;
+      renderCaravan();
+    };
+    recEl.appendChild(row);
+  });
+}
+
+function rerollCaravan() {
+  if (mockRerolls <= 0) return;
+  mockRerolls--;
+  document.querySelectorAll('.d2-slot').forEach(el => el.classList.add('rolling'));
+  setTimeout(() => {
+    const next = [];
+    for (let i = 0; i < 3; i++) {
+      const pool = Math.random() < 0.12 ? D2_CATALOG.filter(x => x.rarity === 'arcana') : D2_CATALOG.filter(x => x.rarity !== 'arcana');
+      next.push(pool[Math.floor(Math.random() * pool.length)]);
+    }
+    mockShelf = next;
+    renderCaravan();
+    document.getElementById('caravanStatus').textContent = '🎲 Витрина обновлена! Осталось замен: ' + mockRerolls + '/10';
+  }, 240);
+}
+
+function claimCaravanSlot(idx) {
+  const item = mockShelf[idx];
+  if (!item) return;
+  for (const c of D2_CANDIES) {
+    const need = (item.cost && item.cost[c.id]) || 0;
+    if ((mockBag[c.id] || 0) < need) return;
+  }
+  for (const c of D2_CANDIES) {
+    mockBag[c.id] -= (item.cost && item.cost[c.id]) || 0;
+  }
+  mockInventory.unshift({ ...item, uid: Date.now() + Math.random() });
+  const pool = D2_CATALOG.filter(x => x.rarity !== 'arcana');
+  mockShelf[idx] = pool[Math.floor(Math.random() * pool.length)];
+  renderCaravan();
+  document.getElementById('caravanStatus').textContent = '✅ «' + item.name + '» добавлен в Арсенал (см. вкладку «Все предметы»)!';
+}
+
+function refillCandiesMock() {
+  D2_CANDIES.forEach(c => { mockBag[c.id] += 2; });
+  mockRerolls = Math.min(10, mockRerolls + 2);
+  renderCaravan();
+}
+
+function exchangeCustomCandy() {
+  const f = document.getElementById('customFromCandy').value;
+  const t = document.getElementById('customToCandy').value;
+  if (!f || !t || f === t || (mockBag[f] || 0) < 3) return;
+  mockBag[f] -= 3;
+  mockBag[t] = (mockBag[t] || 0) + 1;
+  renderCaravan();
+}
+
+function renderArmoryGrid() {
+  const grid = document.getElementById('armoryGrid');
+  if (!grid) return;
+  const q = (document.getElementById('armorySearch').value || '').trim().toLowerCase();
+  const onlyDupes = document.getElementById('chkDupes').checked;
+  const onlySets = document.getElementById('chkSets').checked;
+  const sortMode = document.getElementById('armorySort').value;
+
+  const counts = {};
+  mockInventory.forEach(it => { counts[it.id] = (counts[it.id] || 0) + 1; });
+
+  let list = mockInventory.filter(it => {
+    if (q && !it.name.toLowerCase().includes(q) && !it.slot.toLowerCase().includes(q)) return false;
+    if (onlyDupes && (counts[it.id] || 0) < 2) return false;
+    if (onlySets && !it.isSet) return false;
+    return true;
+  });
+
+  const rOrder = { arcana: 5, immortal: 4, mythical: 3, rare: 2, common: 1 };
+  list.sort((a, b) => {
+    if (sortMode === 'price_desc') return b.price - a.price;
+    if (sortMode === 'price_asc') return a.price - b.price;
+    if (sortMode === 'rarity') return (rOrder[b.rarity] || 0) - (rOrder[a.rarity] || 0);
+    return a.name.localeCompare(b.name);
+  });
+
+  grid.innerHTML = '';
+  if (!list.length) {
+    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:#7b8494;padding:24px;">Предметы не найдены</div>';
+    return;
+  }
+  list.forEach(it => {
+    const card = document.createElement('div');
+    card.className = 'd2-item-card';
+    card.innerHTML =
+      '<div class="d2-price-tag">🏷️ ' + it.price + ' ₿</div>' +
+      '<img class="d2-item-thumb" loading="lazy" src="' + it.img + '" alt="">' +
+      '<div class="d2-item-body">' +
+        '<div><div class="d2-item-title">' + it.name + '</div><div class="d2-item-slot">' + it.slot + '</div></div>' +
+        '<div class="d2-item-foot"><span>ЕСТЬ У ВАС</span><button type="button" class="d2-sell-btn" onclick="sellMockItem(' + it.uid + ')">+' + it.price + ' ₿</button></div>' +
+      '</div>' +
+      '<div class="d2-rarity-bar r-' + it.rarity + '"></div>';
+    grid.appendChild(card);
+  });
+}
+
+function sellMockItem(uid) {
+  mockInventory = mockInventory.filter(x => x.uid !== uid);
+  renderArmoryGrid();
+}
 </script>
 </body>
 </html>`
