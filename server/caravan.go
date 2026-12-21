@@ -943,7 +943,7 @@ func grantVictoryCaravanBonus() {
 	}
 }
 
-func grantWheelCaravanReward(viewerID string, candies, rerolls int, grantArcana bool) string {
+func grantWheelCaravanReward(viewerID string, candies, rerolls int, grantArcana, grantItem bool) (string, string) {
 	caravanMu.Lock()
 	defer caravanMu.Unlock()
 
@@ -953,20 +953,39 @@ func grantWheelCaravanReward(viewerID string, candies, rerolls int, grantArcana 
 			ck := candyOrder[cryptoRandInt(len(candyOrder))]
 			st.Candies[ck]++
 		}
-		if rerolls > 0 && st.Rerolls < 20 {
+		if rerolls > 0 && st.Rerolls < 30 {
 			st.Rerolls += rerolls
 		}
 		saveCaravanStateDB(viewerID, st)
 	}
 
-	if !grantArcana {
-		return ""
+	if !grantArcana && !grantItem {
+		return "", ""
 	}
-	arcanas := catalogByRarity("arcana")
-	if len(arcanas) == 0 {
-		return ""
+	var pool []CaravanItem
+	if grantArcana {
+		pool = catalogByRarity("arcana")
+	} else {
+		roll := cryptoRandInt(100)
+		rar := "common"
+		switch {
+		case roll < 3:
+			rar = "immortal"
+		case roll < 12:
+			rar = "mythical"
+		case roll < 30:
+			rar = "rare"
+		case roll < 60:
+			rar = "uncommon"
+		default:
+			rar = "common"
+		}
+		pool = catalogByRarity(rar)
 	}
-	picked := arcanas[cryptoRandInt(len(arcanas))]
+	if len(pool) == 0 {
+		return "", ""
+	}
+	picked := pool[cryptoRandInt(len(pool))]
 	if dbPool != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		_, _ = dbPool.ExecContext(ctx, `
@@ -989,7 +1008,7 @@ func grantWheelCaravanReward(viewerID string, candies, rerolls int, grantArcana 
 			CreatedAt: time.Now().Unix(),
 		}}, inventoryMem[viewerID]...)
 	}
-	return picked.Name
+	return picked.Name, picked.Rarity
 }
 
 func buildCaravanPayload(st *CaravanState, coins int64) map[string]any {
