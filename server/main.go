@@ -1758,6 +1758,8 @@ const sendPageHTML = `<!DOCTYPE html>
   .d2-item-card { position:relative; background: linear-gradient(180deg, #1d222c 0%, #11141b 100%); border:1px solid #2c3342; border-radius:4px; overflow:hidden; display:flex; flex-direction:column; transition:transform .15s, border-color .15s; }
   .d2-item-card:hover { transform:translateY(-2px); border-color:#64748b; }
   .d2-price-tag { position:absolute; top:6px; left:6px; background:rgba(10,13,18,0.86); border:1px solid #334155; color:#e2e8f0; font-size:10px; font-weight:700; padding:2px 6px; border-radius:3px; z-index:2; }
+  .d2-col-tag { position:absolute; top:6px; right:6px; background:rgba(6,40,24,0.9); border:1px solid #22c55e; color:#4ade80; font-size:9px; font-weight:700; padding:2px 6px; border-radius:3px; z-index:2; }
+  .d2-col-tag.mkt { background:rgba(10,28,50,0.9); border-color:#38bdf8; color:#38bdf8; }
   .d2-item-thumb { width:100%; height:94px; object-fit:cover; display:block; background:#0c0f15; }
   .d2-item-body { padding:7px 8px; text-align:center; flex:1; display:flex; flex-direction:column; justify-content:space-between; }
   .d2-item-title { font-size:12px; font-weight:700; color:#e2e8f0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -3023,6 +3025,18 @@ function renderArmoryGrid() {
     return a.name.localeCompare(b.name);
   });
 
+  const colUsedIds = {};
+  const colLimits = { common: 10, uncommon: 10, rare: 10, mythical: 10, immortal: 5, arcana: 3 };
+  const colUsedCounts = { common: 0, uncommon: 0, rare: 0, mythical: 0, immortal: 0, arcana: 0 };
+  inventoryList.forEach(it => {
+    if (it.onMarket || colUsedIds[it.id]) return;
+    const lim = colLimits[it.rarity] || 0;
+    if (colUsedCounts[it.rarity] < lim) {
+      colUsedCounts[it.rarity]++;
+      colUsedIds[it.id] = it.uid;
+    }
+  });
+
   grid.innerHTML = '';
   if (!list.length) {
     grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:#7b8494;padding:24px;">Арсенал пуст — забирай предметы в Конфетном караване!</div>';
@@ -3031,11 +3045,18 @@ function renderArmoryGrid() {
   list.forEach(it => {
     const card = document.createElement('div');
     card.className = 'd2-item-card';
+    let rightBadge = '';
+    if (it.onMarket) {
+      rightBadge = '<div class="d2-col-tag mkt">🏪 На рынке</div>';
+    } else if (colUsedIds[it.id] === it.uid) {
+      rightBadge = '<div class="d2-col-tag">⚡ В коллекции</div>';
+    }
     const footHTML = it.onMarket
       ? ('<span style="color:#38bdf8;">На рынке: ' + it.marketPrice + ' ₿</span><button type="button" class="d2-sell-btn" onclick="cancelMarketListing(' + it.marketId + ', true)">Снять</button>')
       : ('<button type="button" class="d2-sell-btn" onclick="sellInventoryItem(' + it.uid + ')">+' + it.price + ' ₿</button><button type="button" class="d2-sell-btn" style="color:#38bdf8;" onclick="listItemOnMarket(' + it.uid + ', ' + it.price + ')">На рынок</button>');
     card.innerHTML =
       '<div class="d2-price-tag">🏷️ ' + it.price + ' ₿</div>' +
+      rightBadge +
       '<img class="d2-item-thumb" loading="lazy" src="' + it.img + '" alt="">' +
       '<div class="d2-item-body">' +
         '<div><div class="d2-item-title">' + it.name + '</div><div class="d2-item-slot">' + it.slot + ' · ' + it.rarity.toUpperCase() + '</div></div>' +

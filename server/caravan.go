@@ -885,7 +885,12 @@ func loadInventoryForViewer(viewerID string) []InventoryItem {
 func getCollectionStatsForViewer(viewerID string) CollectionStats {
 	items := loadInventoryForViewer(viewerID)
 	var st CollectionStats
+	seen := make(map[string]bool)
 	for _, it := range items {
+		if it.OnMarket || seen[it.ItemID] {
+			continue
+		}
+		seen[it.ItemID] = true
 		switch it.Rarity {
 		case "common":
 			st.CommonCount++
