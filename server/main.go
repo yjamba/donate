@@ -1714,9 +1714,8 @@ const sendPageHTML = `<!DOCTYPE html>
   .d2-slot-img { width:128px; height:96px; object-fit:cover; border-radius:6px; filter: drop-shadow(0 10px 18px rgba(0,0,0,0.85)); z-index:1; margin:10px 0; }
   .d2-slot-name { font-size:13px; font-weight:700; color:#e2e8f0; text-align:center; line-height:1.25; min-height:32px; z-index:1; }
   .d2-candies-row { display:flex; flex-wrap:wrap; justify-content:center; gap:4px; margin:8px 0 10px; min-height:26px; z-index:1; }
-  .d2-candy-ico { width:22px; height:22px; display:inline-flex; align-items:center; justify-content:center; transition:opacity .15s, filter .15s, transform .15s; filter: drop-shadow(0 2px 3px rgba(0,0,0,0.7)); }
-  .d2-candy-ico svg { width:100%; height:100%; display:block; }
-  .d2-candy-ico.missing { opacity:0.24; filter:grayscale(0.9) brightness(0.75); }
+  .d2-candy-ico { width:22px; height:22px; font-size:18px; line-height:1; display:inline-flex; align-items:center; justify-content:center; transition:opacity .15s, filter .15s, transform .15s; filter: drop-shadow(0 2px 3px rgba(0,0,0,0.6)); user-select:none; }
+  .d2-candy-ico.missing { opacity:0.22; filter:grayscale(1) brightness(0.65); }
   .d2-btn-metal { width:100%; padding:8px 10px; background: linear-gradient(180deg, #323946 0%, #1d222b 100%); border:1px solid #525d73; border-radius:4px; color:#e2e8f0; font-size:12px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; cursor:pointer; z-index:1; }
   .d2-btn-metal:hover { background: linear-gradient(180deg, #414a5b 0%, #262d38 100%); border-color:#94a3b8; }
   .d2-btn-metal:disabled { opacity:.45; cursor:not-allowed; }
@@ -1739,6 +1738,16 @@ const sendPageHTML = `<!DOCTYPE html>
   .d2-recipe-arrow { width:22px; height:22px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:10px; font-weight:900; }
   .d2-recipe-arrow.ready { background:radial-gradient(circle,#38bdf8,#0284c7); color:#fff; box-shadow:0 0 8px rgba(56,189,248,0.6); }
   .d2-recipe-arrow.dim { background:#27272a; color:#71717a; }
+  .d2-cpick-wrap { position:relative; flex:1; min-width:0; }
+  .d2-cpick-btn { width:100%; display:flex; align-items:center; justify-content:space-between; gap:4px; background:#141016; border:1px solid #4a3b4f; border-radius:4px; padding:5px 7px; cursor:pointer; color:#e2e8f0; min-height:32px; }
+  .d2-cpick-btn:hover { border-color:#38bdf8; }
+  .d2-cpick-icons { display:flex; align-items:center; gap:2px; }
+  .d2-cpick-icons .d2-candy-ico { width:17px; height:17px; }
+  .d2-cpick-menu { display:none; position:absolute; bottom:100%; left:0; right:0; margin-bottom:4px; background:#18131d; border:1px solid #524360; border-radius:6px; padding:4px; z-index:20; box-shadow:0 8px 20px rgba(0,0,0,0.75); }
+  .d2-cpick-menu.open { display:block; }
+  .d2-cpick-opt { display:flex; align-items:center; gap:6px; padding:5px 6px; border-radius:4px; cursor:pointer; font-size:11px; color:#e2e8f0; }
+  .d2-cpick-opt:hover { background:#292033; }
+  .d2-cpick-opt .d2-candy-ico { width:18px; height:18px; flex-shrink:0; }
   .d2-armory-controls { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px; font-size:12px; color:#94a3b8; }
   .d2-armory-checks { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
   .d2-armory-checks label { display:inline-flex; align-items:center; gap:5px; margin:0; cursor:pointer; font-size:12px; color:#cbd5e1; }
@@ -1950,10 +1959,15 @@ const sendPageHTML = `<!DOCTYPE html>
           <div class="d2-recipe-list" id="candyRecipes"></div>
           <div style="font-size:10px;color:#e7d7c9;letter-spacing:.08em;margin-bottom:6px;text-align:center;font-weight:700;">СВОЙ РЕЦЕПТ (3 → 1)</div>
           <div style="display:flex;gap:6px;align-items:center;">
-            <select id="customFromCandy" style="margin:0;padding:5px;font-size:11px;background:#110f16;flex:1;min-width:0;"></select>
-            <span style="color:#a8a8be;font-size:12px;">→</span>
-            <select id="customToCandy" style="margin:0;padding:5px;font-size:11px;background:#110f16;flex:1;min-width:0;"></select>
-            <button type="button" class="d2-btn-metal" style="width:auto;padding:6px 9px;flex-shrink:0;" onclick="exchangeCustomCandy()">⇄</button>
+            <div class="d2-cpick-wrap">
+              <button type="button" class="d2-cpick-btn" id="customFromBtn" onclick="toggleCandyMenu('from', event)"></button>
+              <div class="d2-cpick-menu" id="customFromMenu"></div>
+            </div>
+            <span class="d2-recipe-arrow ready" style="flex-shrink:0;cursor:pointer;" onclick="exchangeCustomCandy()" title="Обменять 3 → 1">▶</span>
+            <div class="d2-cpick-wrap">
+              <button type="button" class="d2-cpick-btn" id="customToBtn" onclick="toggleCandyMenu('to', event)"></button>
+              <div class="d2-cpick-menu" id="customToMenu"></div>
+            </div>
           </div>
         </div>
       </div>
@@ -2614,7 +2628,7 @@ const D2_CANDIES = [
 ];
 
 function candyIconHTML(c, isMissing) {
-  return '<span class="d2-candy-ico' + (isMissing ? ' missing' : '') + '" title="' + c.name + (isMissing ? ' (не хватает)' : ' (есть)') + '">' + c.svg + '</span>';
+  return '<span class="d2-candy-ico' + (isMissing ? ' missing' : '') + '" title="' + c.name + (isMissing ? ' (не хватает)' : ' (есть)') + '">' + c.icon + '</span>';
 }
 
 let armoryInited = false;
@@ -2634,19 +2648,61 @@ function setCaravanStatus(msg, color) {
   el.style.color = color || '#7b8494';
 }
 
+let customFromId = 'lime';
+let customToId = 'mint';
+
+function renderCustomCandyPickers() {
+  const fc = D2_CANDIES.find(x => x.id === customFromId) || D2_CANDIES[0];
+  const tc = D2_CANDIES.find(x => x.id === customToId) || D2_CANDIES[2];
+  const fBtn = document.getElementById('customFromBtn');
+  const tBtn = document.getElementById('customToBtn');
+  if (fBtn) fBtn.innerHTML = '<span class="d2-cpick-icons">' + candyIconHTML(fc, false).repeat(3) + '</span><span style="font-size:10px;opacity:.7;">▾</span>';
+  if (tBtn) tBtn.innerHTML = '<span class="d2-cpick-icons">' + candyIconHTML(tc, false) + '</span><span style="font-size:10px;opacity:.7;">▾</span>';
+}
+
+function toggleCandyMenu(which, ev) {
+  if (ev) ev.stopPropagation();
+  const fMenu = document.getElementById('customFromMenu');
+  const tMenu = document.getElementById('customToMenu');
+  if (which === 'from') {
+    if (tMenu) tMenu.classList.remove('open');
+    if (fMenu) fMenu.classList.toggle('open');
+  } else {
+    if (fMenu) fMenu.classList.remove('open');
+    if (tMenu) tMenu.classList.toggle('open');
+  }
+}
+
+document.addEventListener('click', () => {
+  const fMenu = document.getElementById('customFromMenu');
+  const tMenu = document.getElementById('customToMenu');
+  if (fMenu) fMenu.classList.remove('open');
+  if (tMenu) tMenu.classList.remove('open');
+});
+
 function initArmory() {
   if (!armoryInited) {
     armoryInited = true;
-    const fromSel = document.getElementById('customFromCandy');
-    const toSel = document.getElementById('customToCandy');
-    if (fromSel && toSel && fromSel.options.length === 0) {
-      D2_CANDIES.forEach((c, idx) => {
-        fromSel.add(new Option(c.icon + ' ' + c.name, c.id));
-        toSel.add(new Option(c.icon + ' ' + c.name, c.id));
-        if (idx === 1) fromSel.selectedIndex = 1;
-        if (idx === 3) toSel.selectedIndex = 3;
+    const fMenu = document.getElementById('customFromMenu');
+    const tMenu = document.getElementById('customToMenu');
+    if (fMenu && tMenu) {
+      fMenu.innerHTML = '';
+      tMenu.innerHTML = '';
+      D2_CANDIES.forEach(c => {
+        const o1 = document.createElement('div');
+        o1.className = 'd2-cpick-opt';
+        o1.innerHTML = candyIconHTML(c, false) + '<span>' + c.name + '</span>';
+        o1.onclick = (e) => { e.stopPropagation(); customFromId = c.id; fMenu.classList.remove('open'); renderCustomCandyPickers(); };
+        fMenu.appendChild(o1);
+
+        const o2 = document.createElement('div');
+        o2.className = 'd2-cpick-opt';
+        o2.innerHTML = candyIconHTML(c, false) + '<span>' + c.name + '</span>';
+        o2.onclick = (e) => { e.stopPropagation(); customToId = c.id; tMenu.classList.remove('open'); renderCustomCandyPickers(); };
+        tMenu.appendChild(o2);
       });
     }
+    renderCustomCandyPickers();
   }
   loadCaravanState();
 }
@@ -2837,8 +2893,8 @@ async function exchangeRecipe(idx) {
 }
 
 async function exchangeCustomCandy() {
-  const f = document.getElementById('customFromCandy').value;
-  const t = document.getElementById('customToCandy').value;
+  const f = customFromId;
+  const t = customToId;
   try {
     const r = await fetch('/api/caravan/exchange', {
       method: 'POST',
