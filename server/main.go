@@ -1665,6 +1665,7 @@ func main() {
 			"wonItem":       wonItemName,
 			"wonItemRarity": wonItemRarity,
 			"coins":         coinsLeft,
+			"sectors":       wheelSectors,
 		})
 	})
 
@@ -2403,6 +2404,9 @@ async function spinWheel() {
     const r = await fetch('/api/wheel/spin', {method: 'POST'});
     if (!r.ok) throw new Error(await r.text());
     const d = await r.json();
+    if (Array.isArray(d.sectors) && d.sectors.length) {
+      wheelData.sectors = d.sectors;
+    }
     const n = wheelData.sectors.length;
     const step = (Math.PI * 2) / n;
     const targetMod = (Math.PI / 2) - (d.sectorIndex * step + step / 2);
@@ -3277,6 +3281,9 @@ async function spinWheel() {
     const r = await fetch('/api/wheel/spin', {method: 'POST'});
     if (!r.ok) throw new Error(await r.text());
     const d = await r.json();
+    if (Array.isArray(d.sectors) && d.sectors.length) {
+      wheelData.sectors = d.sectors;
+    }
     const n = wheelData.sectors.length;
     const step = (Math.PI * 2) / n;
     const targetMod = (Math.PI / 2) - (d.sectorIndex * step + step / 2);
