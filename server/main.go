@@ -1658,8 +1658,10 @@ const sendPageHTML = `<!DOCTYPE html>
   .d2-slot.arcana .d2-slot-tag { color:#ade55c; border-color:#ade55c; }
   .d2-slot-img { width:128px; height:96px; object-fit:cover; border-radius:6px; filter: drop-shadow(0 10px 18px rgba(0,0,0,0.85)); z-index:1; margin:10px 0; }
   .d2-slot-name { font-size:13px; font-weight:700; color:#e2e8f0; text-align:center; line-height:1.25; min-height:32px; z-index:1; }
-  .d2-candies-row { display:flex; flex-wrap:wrap; justify-content:center; gap:4px; margin:8px 0 10px; min-height:24px; z-index:1; }
-  .d2-candy-dot { display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:50%; font-size:12px; box-shadow:0 2px 5px rgba(0,0,0,0.5); }
+  .d2-candies-row { display:flex; flex-wrap:wrap; justify-content:center; gap:4px; margin:8px 0 10px; min-height:26px; z-index:1; }
+  .d2-candy-ico { width:22px; height:22px; display:inline-flex; align-items:center; justify-content:center; transition:opacity .15s, filter .15s, transform .15s; filter: drop-shadow(0 2px 3px rgba(0,0,0,0.7)); }
+  .d2-candy-ico svg { width:100%; height:100%; display:block; }
+  .d2-candy-ico.missing { opacity:0.24; filter:grayscale(0.9) brightness(0.75); }
   .d2-btn-metal { width:100%; padding:8px 10px; background: linear-gradient(180deg, #323946 0%, #1d222b 100%); border:1px solid #525d73; border-radius:4px; color:#e2e8f0; font-size:12px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; cursor:pointer; z-index:1; }
   .d2-btn-metal:hover { background: linear-gradient(180deg, #414a5b 0%, #262d38 100%); border-color:#94a3b8; }
   .d2-btn-metal:disabled { opacity:.45; cursor:not-allowed; }
@@ -1667,15 +1669,20 @@ const sendPageHTML = `<!DOCTYPE html>
   .d2-dice-row { display:flex; gap:5px; align-items:center; flex-wrap:wrap; }
   .d2-die { width:22px; height:22px; border-radius:5px; display:inline-flex; align-items:center; justify-content:center; font-size:13px; background:#1e293b; border:1px solid #475569; color:#86efac; transition:opacity .2s; }
   .d2-die.used { opacity:.22; filter:grayscale(1); }
-  .d2-sidebar { background: linear-gradient(180deg, #211c26 0%, #15131a 100%); border:1px solid #3c3447; border-radius:8px; padding:12px; }
-  .d2-pot-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-bottom:10px; border-bottom:1px solid #342c3e; margin-bottom:10px; }
+  .d2-sidebar { background: linear-gradient(180deg, #5c4636 0%, #3d2e24 22%, #2c221b 100%); border:1px solid #6e5543; border-radius:6px; padding:12px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.12); }
+  .d2-pot-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-bottom:10px; border-bottom:1px solid rgba(255,255,255,0.12); margin-bottom:10px; }
   .d2-pot-count { font-size:24px; font-weight:800; color:#fff; line-height:1; }
-  .d2-candy-grid { display:grid; grid-template-columns: repeat(5, 1fr); gap:5px; margin-bottom:12px; }
-  .d2-candy-cell { background:#110f16; border:1px solid #2e2838; border-radius:5px; padding:5px 2px; text-align:center; font-size:12px; }
-  .d2-candy-cell span { display:block; font-size:10px; color:#cbd5e1; font-weight:700; margin-top:2px; }
-  .d2-recipe-list { display:flex; flex-direction:column; gap:6px; margin-bottom:10px; }
-  .d2-recipe-row { display:flex; align-items:center; justify-content:space-between; gap:6px; background:#16131c; border:1px solid #2d2638; border-radius:5px; padding:6px 8px; font-size:12px; cursor:pointer; }
-  .d2-recipe-row:hover { border-color:#a855f7; background:#1f1a28; }
+  .d2-candy-grid { display:grid; grid-template-columns: repeat(10, 1fr); gap:3px; margin-bottom:12px; }
+  .d2-candy-cell { aspect-ratio:1/1; background:rgba(15,11,9,0.55); border:1px solid rgba(255,255,255,0.08); border-radius:3px; display:flex; align-items:center; justify-content:center; padding:2px; }
+  .d2-candy-cell.empty { opacity:0.35; }
+  .d2-recipe-list { display:flex; flex-direction:column; gap:5px; margin-bottom:10px; }
+  .d2-recipe-row { display:grid; grid-template-columns: 1fr 24px 1fr; align-items:center; gap:6px; background:rgba(18,13,10,0.55); border:1px solid rgba(255,255,255,0.09); border-radius:4px; padding:5px 8px; cursor:pointer; }
+  .d2-recipe-row:hover { border-color:#38bdf8; background:rgba(28,22,18,0.85); }
+  .d2-recipe-side { display:flex; align-items:center; gap:3px; flex-wrap:wrap; }
+  .d2-recipe-side.right { justify-content:flex-end; }
+  .d2-recipe-arrow { width:22px; height:22px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:10px; font-weight:900; }
+  .d2-recipe-arrow.ready { background:radial-gradient(circle,#38bdf8,#0284c7); color:#fff; box-shadow:0 0 8px rgba(56,189,248,0.6); }
+  .d2-recipe-arrow.dim { background:#27272a; color:#71717a; }
   .d2-armory-controls { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px; font-size:12px; color:#94a3b8; }
   .d2-armory-checks { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
   .d2-armory-checks label { display:inline-flex; align-items:center; gap:5px; margin:0; cursor:pointer; font-size:12px; color:#cbd5e1; }
@@ -1870,19 +1877,19 @@ const sendPageHTML = `<!DOCTYPE html>
         <div class="d2-sidebar">
           <div class="d2-pot-head">
             <div style="display:flex;align-items:center;gap:10px;">
-              <div style="font-size:28px;">🍯</div>
+              <img src="https://static.wikia.nocookie.net/dota2_gamepedia/images/0/0b/Cosmetic_icon_Crownfall_Candy_Sack.png" onerror="this.style.display='none'" style="width:42px;height:36px;object-fit:contain;filter:drop-shadow(0 3px 6px rgba(0,0,0,0.6));" alt="">
               <div>
                 <div class="d2-pot-count" id="candyTotal">0</div>
-                <div style="font-size:10px;color:#a8a8be;letter-spacing:.06em;">КОНФЕТ</div>
+                <div style="font-size:10px;color:#e7d7c9;letter-spacing:.06em;">КОНФЕТЫ</div>
               </div>
             </div>
-            <button type="button" class="d2-btn-metal" style="width:auto;padding:6px 10px;font-size:10px;" id="buyBagBtn" onclick="buyCandyBag()">+ МЕШОЧЕК (500 ₿)</button>
+            <button type="button" class="d2-btn-metal" style="width:auto;padding:7px 11px;font-size:10px;" id="buyBagBtn" onclick="buyCandyBag()">ЗАПОЛНИТЬ (500 ₿)</button>
           </div>
-          <div style="font-size:10px;color:#94a3b8;letter-spacing:.08em;margin-bottom:6px;text-align:center;">ВАШИ КОНФЕТЫ</div>
+          <div style="font-size:10px;color:#e7d7c9;letter-spacing:.08em;margin-bottom:6px;text-align:center;font-weight:700;">ВАШИ КОНФЕТЫ</div>
           <div class="d2-candy-grid" id="candyBagGrid"></div>
-          <div style="font-size:10px;color:#94a3b8;letter-spacing:.08em;margin-bottom:6px;text-align:center;">ОБМЕН ПО РЕЦЕПТУ</div>
+          <div style="font-size:10px;color:#e7d7c9;letter-spacing:.08em;margin-bottom:6px;text-align:center;font-weight:700;">ОБМЕН КОНФЕТ</div>
           <div class="d2-recipe-list" id="candyRecipes"></div>
-          <div style="font-size:10px;color:#94a3b8;letter-spacing:.08em;margin-bottom:6px;text-align:center;">СВОЙ РЕЦЕПТ (3 → 1)</div>
+          <div style="font-size:10px;color:#e7d7c9;letter-spacing:.08em;margin-bottom:6px;text-align:center;font-weight:700;">СВОЙ РЕЦЕПТ (3 → 1)</div>
           <div style="display:flex;gap:6px;align-items:center;">
             <select id="customFromCandy" style="margin:0;padding:5px;font-size:12px;background:#110f16;"></select>
             <span style="color:#a8a8be;font-size:12px;">→</span>
@@ -2505,12 +2512,16 @@ form.addEventListener('submit', async (e) => {
 
 // === Armory & Candyworks Caravan (Live Neon API) ===
 const D2_CANDIES = [
-  { id: 'lime', icon: '🍏', bg: '#4d7c0f', name: 'Лайм' },
-  { id: 'swirl', icon: '🍥', bg: '#991b1b', name: 'Карамель' },
-  { id: 'berry', icon: '🫐', bg: '#3730a3', name: 'Ежевика' },
-  { id: 'mint', icon: '🍬', bg: '#0e7490', name: 'Мята' },
-  { id: 'choco', icon: '🍫', bg: '#3f3f46', name: 'Шоколад' }
+  { id: 'berry', icon: '🥚', name: 'Небесное яйцо', svg: '<svg viewBox="0 0 32 32"><ellipse cx="16" cy="17" rx="9" ry="12" fill="#38bdf8" stroke="#bae6fd" stroke-width="1.5"/><ellipse cx="13" cy="12" rx="2.5" ry="4" fill="#e0f2fe" opacity=".6"/><circle cx="19" cy="19" r="1.5" fill="#0284c7"/><circle cx="14" cy="22" r="1.2" fill="#0284c7"/></svg>' },
+  { id: 'lime',  icon: '🪱', name: 'Сахарный червяк', svg: '<svg viewBox="0 0 32 32"><path d="M8 23c0-5 5-4 6-9s6-7 9-4-2 7-4 10-5 6-9 5z" fill="#4ade80" stroke="#dcfce7" stroke-width="1.5" stroke-linejoin="round"/><path d="M12 18c2-2 4-2 5-4" stroke="#fbcfe8" stroke-width="2" stroke-linecap="round" fill="none"/></svg>' },
+  { id: 'mint',  icon: '🍋', name: 'Лимонный леденец', svg: '<svg viewBox="0 0 32 32"><ellipse cx="16" cy="18" rx="10" ry="8" fill="#facc15" stroke="#fef08a" stroke-width="1.5"/><path d="M16 10c2-4 7-4 8-1-3 2-5 2-8 1z" fill="#22c55e"/><ellipse cx="13" cy="15" rx="3" ry="1.8" fill="#fef9c3" opacity=".7"/></svg>' },
+  { id: 'swirl', icon: '🐠', name: 'Блестящая рыбка', svg: '<svg viewBox="0 0 32 32"><path d="M7 16c4-6 11-6 15-1l5-4v10l-5-4c-4 5-11 5-15-1z" fill="#f97316" stroke="#fed7aa" stroke-width="1.5" stroke-linejoin="round"/><circle cx="12" cy="15" r="1.5" fill="#fff"/></svg>' },
+  { id: 'choco', icon: '🥩', name: 'Оглодское вяленое мясо', svg: '<svg viewBox="0 0 32 32"><path d="M7 14l7-6 11 4-2 11-10 3-6-5z" fill="#881337" stroke="#fda4af" stroke-width="1.3" stroke-linejoin="round"/><path d="M11 15l8-2M12 20l7-1" stroke="#f43f5e" stroke-width="1.4" stroke-linecap="round" opacity=".75"/></svg>' }
 ];
+
+function candyIconHTML(c, isMissing) {
+  return '<span class="d2-candy-ico' + (isMissing ? ' missing' : '') + '" title="' + c.name + (isMissing ? ' (не хватает)' : ' (есть)') + '">' + c.svg + '</span>';
+}
 
 let armoryInited = false;
 let caravanState = { rerolls: 10, candies: {}, shelf: [], recipes: [], bagPrice: 500, bagCandies: 5, rerollPrice: 150 };
@@ -2571,7 +2582,7 @@ async function loadCaravanState() {
 
 function renderCaravan() {
   const bagBtn = document.getElementById('buyBagBtn');
-  if (bagBtn) bagBtn.textContent = '+ МЕШОЧЕК (' + (caravanState.bagPrice || 500) + ' ₿)';
+  if (bagBtn) bagBtn.textContent = 'ЗАПОЛНИТЬ (' + (caravanState.bagPrice || 500) + ' ₿)';
 
   const slotsEl = document.getElementById('caravanSlots');
   slotsEl.innerHTML = '';
@@ -2583,9 +2594,11 @@ function renderCaravan() {
     let costHTML = '';
     for (const c of D2_CANDIES) {
       const need = (item.cost && item.cost[c.id]) || 0;
-      if ((bag[c.id] || 0) < need) canBuy = false;
+      const have = bag[c.id] || 0;
+      if (have < need) canBuy = false;
       for (let k = 0; k < need; k++) {
-        costHTML += '<span class="d2-candy-dot" style="background:' + c.bg + '" title="' + c.name + '">' + c.icon + '</span>';
+        const isMissing = k >= have;
+        costHTML += candyIconHTML(c, isMissing);
       }
     }
     card.innerHTML =
@@ -2593,7 +2606,7 @@ function renderCaravan() {
       '<img class="d2-slot-img" loading="lazy" src="' + item.img + '" alt="">' +
       '<div class="d2-slot-name">' + item.name + '</div>' +
       '<div class="d2-candies-row">' + costHTML + '</div>' +
-      '<button type="button" class="d2-btn-metal" ' + (canBuy ? '' : 'disabled') + ' onclick="claimCaravanSlot(' + idx + ')">' + (canBuy ? 'ОБМЕН' : 'МАЛО КОНФЕТ') + '</button>';
+      '<button type="button" class="d2-btn-metal" ' + (canBuy ? '' : 'disabled') + ' onclick="claimCaravanSlot(' + idx + ')">' + (canBuy ? 'ОБМЕНЯТЬ' : 'МАЛО КОНФЕТ') + '</button>';
     slotsEl.appendChild(card);
   });
 
@@ -2610,21 +2623,30 @@ function renderCaravan() {
   if (rBtn) {
     rBtn.disabled = false;
     rBtn.textContent = rerolls > 0
-      ? ('🎲 ОБНОВИТЬ ПРЕДМЕТЫ (' + rerolls + ')')
-      : ('🎲 ОБНОВИТЬ ЗА ' + (caravanState.rerollPrice || 150) + ' ₿');
+      ? ('🎲 ЗАМЕНИТЬ ПРЕДМЕТЫ (' + rerolls + ')')
+      : ('🎲 ЗАМЕНИТЬ ЗА ' + (caravanState.rerollPrice || 150) + ' ₿');
   }
 
   let total = 0;
-  const bagEl = document.getElementById('candyBagGrid');
-  bagEl.innerHTML = '';
+  const bagItems = [];
   D2_CANDIES.forEach(c => {
     const cnt = bag[c.id] || 0;
     total += cnt;
-    const cell = document.createElement('div');
-    cell.className = 'd2-candy-cell';
-    cell.innerHTML = c.icon + '<span>' + cnt + '</span>';
-    bagEl.appendChild(cell);
+    for (let k = 0; k < cnt; k++) bagItems.push(c);
   });
+  const bagEl = document.getElementById('candyBagGrid');
+  bagEl.innerHTML = '';
+  const slotsCount = Math.max(30, Math.ceil(bagItems.length / 10) * 10);
+  for (let i = 0; i < slotsCount; i++) {
+    const cell = document.createElement('div');
+    if (i < bagItems.length) {
+      cell.className = 'd2-candy-cell';
+      cell.innerHTML = candyIconHTML(bagItems[i], false);
+    } else {
+      cell.className = 'd2-candy-cell empty';
+    }
+    bagEl.appendChild(cell);
+  }
   document.getElementById('candyTotal').textContent = total;
 
   const recEl = document.getElementById('candyRecipes');
@@ -2633,9 +2655,19 @@ function renderCaravan() {
     const fc = D2_CANDIES.find(x => x.id === rp.from);
     const tc = D2_CANDIES.find(x => x.id === rp.to);
     if (!fc || !tc) return;
+    const haveFrom = bag[rp.from] || 0;
+    const ready = haveFrom >= rp.fn;
+    let leftHTML = '';
+    for (let k = 0; k < rp.fn; k++) leftHTML += candyIconHTML(fc, k >= haveFrom);
+    let rightHTML = '';
+    for (let k = 0; k < rp.tn; k++) rightHTML += candyIconHTML(tc, false);
+
     const row = document.createElement('div');
     row.className = 'd2-recipe-row';
-    row.innerHTML = '<span>' + fc.icon.repeat(rp.fn) + '</span><span>▶</span><span>' + tc.icon.repeat(rp.tn) + '</span>';
+    row.innerHTML =
+      '<div class="d2-recipe-side">' + leftHTML + '</div>' +
+      '<span class="d2-recipe-arrow ' + (ready ? 'ready' : 'dim') + '">▶</span>' +
+      '<div class="d2-recipe-side right">' + rightHTML + '</div>';
     row.onclick = () => exchangeRecipe(idx);
     recEl.appendChild(row);
   });
