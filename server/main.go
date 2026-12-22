@@ -1239,6 +1239,7 @@ func main() {
 			DurationMs:  durationMs,
 		}
 		seq := broker.Publish(ev)
+		triggerAIDonateReply(broker, req.Name, req.Amount, req.Message)
 		if discordName != "" && discordName != req.Name {
 			log.Printf("Donate sent #%d: %s (Discord: %s) (%s): %s [%dms]", seq, req.Name, discordName, req.Amount, req.Message, durationMs)
 		} else {
@@ -1317,6 +1318,7 @@ func main() {
 			Sticker:     req.Sticker,
 		}
 		seq := broker.Publish(ev)
+		triggerAIChatReply(broker, req.Name, req.Message)
 		log.Printf("Chat #%d: %s: %s", seq, req.Name, req.Message)
 
 		w.Header().Set("Content-Type", "application/json")
