@@ -13,86 +13,94 @@ import (
 	"time"
 )
 
-func generateGeminiReply(ctx context.Context, systemPrompt, userPrompt string) string {
-	apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
-	if apiKey == "" {
-		return ""
-	}
-	model := strings.TrimSpace(os.Getenv("GEMINI_MODEL"))
-	if model == "" {
-		model = "gemini-2.5-flash"
-	}
-
-	var endpoint string
-	if strings.HasPrefix(apiKey, "AIza") {
-		endpoint = fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, apiKey)
-	} else {
-		endpoint = fmt.Sprintf("https://aiplatform.googleapis.com/v1/publishers/google/models/%s:generateContent?key=%s", model, apiKey)
-	}
-
+func callInteractionsAPI(ctx context.Context, apiKey, model, inputText string) (string, int, error) {
+	endpoint := "https://generativelanguage.googleapis.com/v1beta/interactions"
 	reqBody := map[string]any{
-		"systemInstruction": map[string]any{
-			"parts": []map[string]string{{"text": systemPrompt}},
-		},
-		"contents": []map[string]any{
-			{
-				"role":  "user",
-				"parts": []map[string]string{{"text": userPrompt}},
-			},
-		},
-		"generationConfig": map[string]any{
-			"temperature":     0.9,
-			"maxOutputTokens": 120,
-		},
+		"model": model,
+		"input": inputText,
 	}
-
 	raw, err := json.Marshal(reqBody)
 	if err != nil {
-		return ""
+		return "", 0, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
 	if err != nil {
-		return ""
+		return "", 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", apiKey)
 
 	client := &http.Client{Timeout: 8 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		log.Printf("⚠️ Gemini API request error: %v", err)
-		return ""
+		return "", 0, err
 	}
 	defer resp.Body.Close()
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if resp.StatusCode != http.StatusOK {
-		log.Printf("⚠️ Gemini API status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-		return ""
+		return "", resp.StatusCode, fmt.Errorf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	var out struct {
-		Candidates []struct {
-			Content struct {
-				Parts []struct {
-					Text string `json:"text"`
-				} `json:"parts"`
+		Steps []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
 			} `json:"content"`
-		} `json:"candidates"`
+		} `json:"steps"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
-		log.Printf("⚠️ Gemini JSON parse error: %v", err)
+		return "", resp.StatusCode, err
+	}
+	for i := len(out.Steps) - 1; i >= 0; i-- {
+		st := out.Steps[i]
+		if st.Type == "model_output" {
+			for _, c := range st.Content {
+				if strings.TrimSpace(c.Text) != "" {
+					return strings.TrimSpace(c.Text), resp.StatusCode, nil
+				}
+			}
+		}
+	}
+	return "", resp.StatusCode, nil
+}
+
+func generateGeminiReply(ctx context.Context, systemPrompt, userPrompt string) string {
+	apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+	if apiKey == "" {
 		return ""
 	}
-	if len(out.Candidates) == 0 || len(out.Candidates[0].Content.Parts) == 0 {
-		return ""
+	primary := strings.TrimSpace(os.Getenv("GEMINI_MODEL"))
+	if primary == "" {
+		primary = "gemini-4-hydrogen"
 	}
-	reply := strings.TrimSpace(out.Candidates[0].Content.Parts[0].Text)
-	reply = strings.ReplaceAll(reply, "\n", " ")
-	runes := []rune(reply)
-	if len(runes) > 180 {
-		reply = string(runes[:177]) + "..."
+	models := []string{primary}
+	if primary != "gemini-2.5-flash" {
+		models = append(models, "gemini-2.5-flash")
 	}
-	return reply
+
+	fullInput := systemPrompt + "\n\nЗапрос:\n" + userPrompt
+	for _, m := range models {
+		reply, code, err := callInteractionsAPI(ctx, apiKey, m, fullInput)
+		if err != nil {
+			log.Printf("⚠️ Gemini (%s) error: %v", m, err)
+			if code == http.StatusServiceUnavailable || code == http.StatusTooManyRequests {
+				continue
+			}
+			return ""
+		}
+		if reply != "" {
+			reply = strings.ReplaceAll(reply, "\n", " ")
+			runes := []rune(reply)
+			if len(runes) > 180 {
+				reply = string(runes[:177]) + "..."
+			}
+			return reply
+		}
+	}
+	return ""
 }
 
 const dotaBotSystemPrompt = "Ты — дерзкий и смешной бот-дотер (в духе Орка-комментатора) на стриме друзей в Discord. Отвечай коротко (1-2 предложения, до 150 символов), остроумно, по-русски, в дотерском стиле. Без эмодзи и без markdown, чтобы текст можно было сразу озвучить голосом."
@@ -102,7 +110,7 @@ func triggerAIDonateReply(broker *Broker, author, amount, message string) {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 		prompt := fmt.Sprintf("Зритель %s задонатил %s ₿ с сообщением: %q. Прокомментируй это коротко и смешно!", author, amount, message)
 		reply := generateGeminiReply(ctx, dotaBotSystemPrompt, prompt)
@@ -142,7 +150,7 @@ func triggerAIChatReply(broker *Broker, author, message string) {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 		prompt := fmt.Sprintf("Зритель %s написал в чат: %q. Ответь ему коротко в стиле дотера!", author, message)
 		reply := generateGeminiReply(ctx, dotaBotSystemPrompt, prompt)
